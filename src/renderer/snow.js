@@ -173,16 +173,22 @@ export class Snow {
 
   // ---------- 承接面 ----------
 
-  applySurfaces(payload, index) {
+  applySurfaces(payload, index, trustIndex = false) {
     const displays = payload && Array.isArray(payload.displays) ? payload.displays : [];
     if (!displays.length) return;
 
-    let d = Number.isInteger(index) ? displays[index] : null;
-    if (!d || Math.abs(d.width - this.scene.w) > 12 || Math.abs(d.height - this.scene.h) > 12) {
+    let d = null;
+    if (trustIndex && Number.isInteger(index) && displays[index]) {
+      // Windows：覆盖层和 surfaces 都按 available_monitors 的顺序生成，索引可信；
+      // 不再用 CSS 尺寸二次匹配，避免 DPI 换算误差把副屏配成主屏。
+      d = displays[index];
+    } else {
+      // macOS：CGDisplay 与 tao 的显示器顺序未必一致，仍按尺寸匹配。
       d = displays.find(
         (it) => Math.abs(it.width - this.scene.w) < 12 && Math.abs(it.height - this.scene.h) < 12,
-      ) || displays[0];
+      ) || (Number.isInteger(index) ? displays[index] : null) || displays[0];
     }
+    if (!d) return;
     this.display = d;
     return this.syncSurfaces(d.windows || [], d.dock || null);
   }

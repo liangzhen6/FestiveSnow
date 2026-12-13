@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -66,6 +67,38 @@ struct AppState {
 
 fn settings_path(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("settings.json"))
+}
+
+static LAST_SURFACES_LOG: AtomicU64 = AtomicU64::new(0);
+
+/// 把诊断信息追加到应用配置目录下的 debug.log。
+/// 只记录尺寸、坐标和错误，不记录窗口标题等用户内容。
+fn write_debug(app: &AppHandle, message: &str) {
+    if let Ok(dir) = app.path().app_config_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("debug.log");
+        // 防止长期运行把日志写爆（约保留最近 512 KB）
+        if fs::metadata(&path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
+            let _ = fs::remove_file(&path);
+        }
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(file, "[{secs}] {message}");
+        }
+    }
+}
+
+#[tauri::command]
+fn debug_log(app: AppHandle, message: String) {
+    write_debug(&app, &message);
 }
 
 fn load_settings(app: &AppHandle) -> Settings {
@@ -206,7 +239,46 @@ fn set_pointer_capture(app: AppHandle, label: String, active: bool) {
 
 #[tauri::command]
 fn get_surfaces(app: AppHandle) -> surfaces::SurfacesPayload {
-    surfaces::collect(&monitor_boxes(&app))
+    let payload = surfaces::collect(&monitor_boxes(&app));
+
+    // 诊断日志：每 8 秒最多记录一次，帮助定位 Windows 上的坐标 / DPI 问题。
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now.saturating_sub(LAST_SURFACES_LOG.load(Ordering::Relaxed)) > 8000 {
+        LAST_SURFACES_LOG.store(now, Ordering::Relaxed);
+        let mut line = String::from("surfaces:");
+        for (i, d) in payload.displays.iter().enumerate() {
+            let dock = d
+                .dock
+                .as_ref()
+                .map(|r| format!("{:.0},{:.0},{:.0}", r.x, r.y, r.w))
+                .unwrap_or_else(|| "none".into());
+            let sample: Vec<String> = d
+                .windows
+                .iter()
+                .take(3)
+                .map(|w| {
+                    format!(
+                        "{}:{:.0},{:.0},{:.0}x{:.0},{}",
+                        w.id, w.x, w.y, w.w, w.h, w.pile
+                    )
+                })
+                .collect();
+            line.push_str(&format!(
+                " #{i} {:.0}x{:.0} wins={} dock=[{}] sample={:?}",
+                d.width,
+                d.height,
+                d.windows.len(),
+                dock,
+                sample
+            ));
+        }
+        write_debug(&app, &line);
+    }
+
+    payload
 }
 
 fn monitor_boxes(app: &AppHandle) -> Vec<surfaces::MonitorBox> {
@@ -237,8 +309,17 @@ fn spawn_pointer_watcher(app: AppHandle) {
                 monitors = monitor_boxes(&app);
             }
             tick = tick.wrapping_add(1);
-            if let Some((x, y, down)) = surfaces::pointer_position(&monitors) {
-                let _ = app.emit("pointer:move", json!({ "x": x, "y": y, "down": down }));
+            if let Some(p) = surfaces::pointer_position(&monitors) {
+                let _ = app.emit(
+                    "pointer:move",
+                    json!({
+                        "x": p.x,
+                        "y": p.y,
+                        "down": p.down,
+                        "local": p.local,
+                        "display": p.display
+                    }),
+                );
             }
         }
     });
@@ -320,11 +401,19 @@ fn position_panel(app: &AppHandle, win: &WebviewWindow) {
     let Some(m) = monitor else { return };
 
     let scale = m.scale_factor();
-    let size = win
-        .outer_size()
-        .unwrap_or_else(|_| PhysicalSize::new((PANEL_W * scale) as u32, (PANEL_H * scale) as u32));
     let work = m.work_area();
     let margin = (12.0 * scale) as i32;
+
+    // 面板固定 420×700 逻辑像素，但在小屏 / 高缩放下必须裁到工作区内，
+    // 否则窗口顶部会跑到屏幕外，即使内容能滚动也看不到。
+    let mut size = PhysicalSize::new(
+        (PANEL_W * scale).round() as u32,
+        (PANEL_H * scale).round() as u32,
+    );
+    let max_w = (work.size.width as i32 - margin * 2).max(280);
+    let max_h = (work.size.height as i32 - margin * 2).max(320);
+    size.width = size.width.min(max_w as u32);
+    size.height = size.height.min(max_h as u32);
 
     let x = work.position.x + work.size.width as i32 - size.width as i32 - margin;
     let y = if cfg!(target_os = "macos") {
@@ -335,6 +424,22 @@ fn position_panel(app: &AppHandle, win: &WebviewWindow) {
 
     let _ = win.set_size(PhysicalSize::new(size.width, size.height));
     let _ = win.set_position(PhysicalPosition::new(x, y));
+
+    let inner = win
+        .inner_size()
+        .map(|s| format!("{}x{}", s.width, s.height))
+        .unwrap_or_else(|_| "?".into());
+    let outer = win
+        .outer_size()
+        .map(|s| format!("{}x{}", s.width, s.height))
+        .unwrap_or_else(|_| "?".into());
+    write_debug(
+        app,
+        &format!(
+            "panel work={},{} {}x{} scale={scale} inner={inner} outer={outer} pos={x},{y}",
+            work.position.x, work.position.y, work.size.width, work.size.height
+        ),
+    );
 }
 
 fn toggle_panel(app: &AppHandle) {
@@ -382,32 +487,41 @@ fn create_layer(
     let pos = m.position();
     let size = m.size();
     let work = m.work_area();
+    let scale = m.scale_factor();
 
-    let mut inset_top = (work.position.y - pos.y).max(0);
+    // 前端使用 CSS 像素，工作区 inset 是物理像素，先除以缩放比。
+    let mut inset_top =
+        ((work.position.y - pos.y).max(0) as f64 / scale).round() as i32;
     if cfg!(target_os = "macos") {
         // macOS 上若拿不到有效工作区，仍给菜单栏留出空间
         inset_top = inset_top.max(28);
     }
-    let inset_bottom =
-        ((pos.y + size.height as i32) - (work.position.y + work.size.height as i32)).max(0);
+    let inset_bottom = (((pos.y + size.height as i32)
+        - (work.position.y + work.size.height as i32))
+        .max(0) as f64
+        / scale)
+        .round() as i32;
 
     let meta = json!({
         "index": index,
         "label": label,
         "layer": layer,
+        "platform": std::env::consts::OS,
         "insetTop": inset_top,
         "insetBottom": inset_bottom,
-        "scaleFactor": m.scale_factor(),
+        "scaleFactor": scale,
         "name": m.name(),
         "width": size.width,
         "height": size.height,
     });
     let script = format!("window.__OVERLAY_META__ = {meta};");
 
+    // builder 的 position / inner_size 使用逻辑像素；直接传物理值会在
+    // 125% / 150% 缩放下把窗口放大，所以先换算，创建后再按物理像素精确设置。
     let base = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("overlay.html".into()))
         .title("节日雪")
-        .position(0.0, 0.0)
-        .inner_size(1.0, 1.0)
+        .position(pos.x as f64 / scale, pos.y as f64 / scale)
+        .inner_size(size.width as f64 / scale, size.height as f64 / scale)
         .transparent(true)
         .decorations(false)
         .resizable(false)
@@ -431,9 +545,17 @@ fn create_layer(
         .initialization_script(script)
         .build()?;
 
-    win.set_size(PhysicalSize::new(size.width, size.height))?;
-    win.set_position(PhysicalPosition::new(pos.x, pos.y))?;
-    win.set_ignore_cursor_events(true)?;
+    // 这些调用失败不应让整个覆盖层消失：builder 已经给了正确尺寸，
+    // 后面还会再设一次；穿透失败也可以继续渲染。
+    if let Err(err) = win.set_size(PhysicalSize::new(size.width, size.height)) {
+        write_debug(app, &format!("layer {label} set_size failed: {err}"));
+    }
+    if let Err(err) = win.set_position(PhysicalPosition::new(pos.x, pos.y)) {
+        write_debug(app, &format!("layer {label} set_position failed: {err}"));
+    }
+    if let Err(err) = win.set_ignore_cursor_events(true) {
+        write_debug(app, &format!("layer {label} click-through failed: {err}"));
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -444,6 +566,42 @@ fn create_layer(
     }
 
     win.show()?;
+    // Windows 上隐藏窗口的第一次 set_size 偶尔会被 WebView2 忽略，
+    // show 之后再设一次，并延迟再兜一次，确保画布真的铺满整块屏幕。
+    let _ = win.set_size(PhysicalSize::new(size.width, size.height));
+    let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
+    {
+        let settle = win.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(160));
+            let _ = settle.set_size(PhysicalSize::new(size.width, size.height));
+            let _ = settle.set_position(PhysicalPosition::new(pos.x, pos.y));
+        });
+    }
+
+    let inner = win
+        .inner_size()
+        .map(|s| format!("{}x{}", s.width, s.height))
+        .unwrap_or_else(|_| "?".into());
+    let outer = win
+        .outer_size()
+        .map(|s| format!("{}x{}", s.width, s.height))
+        .unwrap_or_else(|_| "?".into());
+    let wpos = win
+        .outer_position()
+        .map(|p| format!("{},{}", p.x, p.y))
+        .unwrap_or_else(|_| "?".into());
+    write_debug(
+        app,
+        &format!(
+            "layer {label} monitor#{index} mon_pos={},{} mon_size={}x{} scale={} inset_top={inset_top} inset_bottom={inset_bottom} win_pos={wpos} inner={inner} outer={outer}",
+            pos.x,
+            pos.y,
+            size.width,
+            size.height,
+            m.scale_factor()
+        ),
+    );
     Ok(())
 }
 
@@ -465,9 +623,11 @@ fn rebuild_overlays(app: &AppHandle) -> tauri::Result<()> {
     for (i, m) in monitors.iter().enumerate() {
         if let Err(err) = create_backdrop(app, m, i, stamp) {
             eprintln!("[festive] 创建背景层 {i} 失败: {err}");
+            write_debug(app, &format!("create backdrop #{i} failed: {err}"));
         }
         if let Err(err) = create_overlay(app, m, i, stamp) {
             eprintln!("[festive] 创建覆盖层 {i} 失败: {err}");
+            write_debug(app, &format!("create overlay #{i} failed: {err}"));
         }
     }
     Ok(())
@@ -775,6 +935,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             get_surfaces,
+            debug_log,
             set_pointer_capture,
             set_settings,
             set_login,

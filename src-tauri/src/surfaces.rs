@@ -34,6 +34,16 @@ pub struct SurfacesPayload {
     pub displays: Vec<DisplaySurfaces>,
 }
 
+/// 一次指针采样。Windows 返回「本屏局部 CSS 坐标」，macOS 返回全局屏幕点。
+#[derive(Clone, Copy, Debug)]
+pub struct PointerSample {
+    pub x: f64,
+    pub y: f64,
+    pub down: bool,
+    pub local: bool,
+    pub display: Option<usize>,
+}
+
 /// tao 报告的一块显示器（物理像素坐标）。
 #[derive(Clone, Copy, Debug)]
 pub struct MonitorBox {
@@ -61,7 +71,7 @@ pub fn collect(_monitors: &[MonitorBox]) -> SurfacesPayload {
 
 /// 指针的全局 CSS 坐标（macOS 为屏幕点，Windows 为物理像素 ÷ 缩放）。
 #[cfg(target_os = "macos")]
-pub fn pointer_position(_monitors: &[MonitorBox]) -> Option<(f64, f64, bool)> {
+pub fn pointer_position(_monitors: &[MonitorBox]) -> Option<PointerSample> {
     use core_graphics::display::CGDisplay;
     use core_graphics::geometry::CGPoint;
     use objc::{class, msg_send, sel, sel_impl};
@@ -70,16 +80,22 @@ pub fn pointer_position(_monitors: &[MonitorBox]) -> Option<(f64, f64, bool)> {
     let p: CGPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
     let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
     // NSEvent 是左下原点，换成和 CGWindow 一致的左上原点
-    Some((p.x, main.size.height - p.y, buttons & 1 != 0))
+    Some(PointerSample {
+        x: p.x,
+        y: main.size.height - p.y,
+        down: buttons & 1 != 0,
+        local: false,
+        display: None,
+    })
 }
 
 #[cfg(windows)]
-pub fn pointer_position(monitors: &[MonitorBox]) -> Option<(f64, f64, bool)> {
+pub fn pointer_position(monitors: &[MonitorBox]) -> Option<PointerSample> {
     win::pointer_position(monitors)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn pointer_position(_monitors: &[MonitorBox]) -> Option<(f64, f64, bool)> {
+pub fn pointer_position(_monitors: &[MonitorBox]) -> Option<PointerSample> {
     None
 }
 
@@ -395,9 +411,6 @@ mod win {
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    use windows_sys::Win32::UI::Shell::{
-        SHAppBarMessage, ABE_BOTTOM, ABM_GETTASKBARPOS, APPBARDATA,
-    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetCursorPos, GetWindowLongW, GetWindowRect,
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
@@ -405,6 +418,10 @@ mod win {
 
     struct RawWin {
         hwnd: HWND,
+        rect: RECT,
+    }
+
+    struct RawTaskbar {
         rect: RECT,
     }
 
@@ -458,6 +475,29 @@ mod win {
             return 1;
         }
         out.push(RawWin { hwnd, rect });
+        1
+    }
+
+    unsafe extern "system" fn enum_taskbar(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let out = &mut *(lparam as *mut Vec<RawTaskbar>);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut class_buf = [0u16; 96];
+        let n = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        let class = String::from_utf16_lossy(&class_buf[..n.max(0) as usize]);
+        if class != "Shell_TrayWnd" && class != "Shell_SecondaryTrayWnd" {
+            return 1;
+        }
+        // 任务栏是 Shell 自己画的，GetWindowRect 比 DWM 扩展边框更可靠。
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        if rect.right <= rect.left || rect.bottom <= rect.top {
+            return 1;
+        }
+        out.push(RawTaskbar { rect });
         1
     }
 
@@ -526,32 +566,62 @@ mod win {
                 .position(|m| std::ptr::eq(m, host))
                 .unwrap_or(0);
             let d = &mut displays[host_index];
-            css.pile = css.y >= 30.0 && !(css.w >= d.width * 0.985 && css.h >= d.height * 0.82);
+            // Windows 的最大化窗口顶边就在 y≈0（DWM 还可能给出 -8），
+            // 所以只在真正铺满整块屏幕时才排除；普通窗口和最大化窗口都积雪。
+            css.pile = css.y >= -16.0
+                && !(css.w >= d.width * 0.99 && css.h >= d.height * 0.99);
             css.id = format!("w{}", w.hwnd as usize);
             seen.push(w.rect);
             d.windows.push(css);
         }
 
-        // 任务栏（主屏）
-        let mut data: APPBARDATA = unsafe { std::mem::zeroed() };
-        data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
-        let ok = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) };
-        if ok != 0 && data.uEdge == ABE_BOTTOM && (data.rc.right - data.rc.left) > 60 {
-            if let Some(host) = find_monitor(&data.rc, monitors) {
-                let index = monitors
-                    .iter()
-                    .position(|m| std::ptr::eq(m, host))
-                    .unwrap_or(0);
-                let mut css = to_css(&data.rc, host);
+        // 任务栏：主屏 Shell_TrayWnd + 副屏 Shell_SecondaryTrayWnd 都要采集。
+        let mut bars: Vec<RawTaskbar> = Vec::new();
+        unsafe {
+            EnumWindows(Some(enum_taskbar), &mut bars as *mut Vec<RawTaskbar> as LPARAM);
+        }
+        for bar in &bars {
+            let Some(host) = find_monitor(&bar.rect, monitors) else {
+                continue;
+            };
+            let index = monitors
+                .iter()
+                .position(|m| std::ptr::eq(m, host))
+                .unwrap_or(0);
+            let bottom_aligned =
+                (bar.rect.bottom as f64 - (host.y + host.h) as f64).abs() <= 4.0 * host.scale;
+            let top_aligned =
+                (bar.rect.top as f64 - host.y as f64).abs() <= 4.0 * host.scale;
+            // 只把底部任务栏当作雪面；顶部 / 侧边任务栏不硬贴。
+            if bottom_aligned && !top_aligned {
+                let mut css = to_css(&bar.rect, host);
                 css.id = "dock".into();
                 displays[index].dock = Some(css);
+            }
+        }
+
+        // 没有可用底部任务栏的屏幕（顶部任务栏 / 自动隐藏 / 检测失败）：
+        // 用屏幕底边作为虚拟雪面，保证人物、圣诞树和糖葫芦有落脚点。
+        for d in displays.iter_mut() {
+            if d.dock.is_none() {
+                d.dock = Some(SurfaceRect {
+                    id: "dock".into(),
+                    x: 0.0,
+                    y: d.height,
+                    w: d.width,
+                    h: 0.0,
+                    pile: true,
+                });
             }
         }
 
         SurfacesPayload { displays }
     }
 
-    pub fn pointer_position(monitors: &[MonitorBox]) -> Option<(f64, f64, bool)> {
+    pub fn pointer_position(monitors: &[MonitorBox]) -> Option<PointerSample> {
+        if monitors.is_empty() {
+            return None;
+        }
         let mut p = POINT { x: 0, y: 0 };
         if unsafe { GetCursorPos(&mut p) } == 0 {
             return None;
@@ -561,11 +631,32 @@ mod win {
         };
         let px = p.x as f64;
         let py = p.y as f64;
-        let m = monitors
+        let index = monitors
             .iter()
-            .find(|m| px >= m.x && px < m.x + m.w && py >= m.y && py < m.y + m.h)
-            .or_else(|| monitors.first())?;
-        Some(((px - m.x) / m.scale, (py - m.y) / m.scale, down))
+            .position(|m| px >= m.x && px < m.x + m.w && py >= m.y && py < m.y + m.h)
+            .or_else(|| {
+                // 指针落在显示器拼接空隙时，选中心最近的一块屏
+                let mut best = 0usize;
+                let mut best_d = f64::INFINITY;
+                for (i, m) in monitors.iter().enumerate() {
+                    let dx = px - (m.x + m.w / 2.0);
+                    let dy = py - (m.y + m.h / 2.0);
+                    let d = dx * dx + dy * dy;
+                    if d < best_d {
+                        best = i;
+                        best_d = d;
+                    }
+                }
+                Some(best)
+            })?;
+        let m = &monitors[index];
+        Some(PointerSample {
+            x: (px - m.x) / m.scale,
+            y: (py - m.y) / m.scale,
+            down,
+            local: true,
+            display: Some(index),
+        })
     }
 }
 

@@ -5,18 +5,51 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>节日雪</title>
   <link rel="stylesheet" href="./styles/overlay.css" />
+  <style>
+    #err {
+      position: fixed;
+      left: 12px;
+      bottom: 12px;
+      z-index: 2147483647;
+      max-width: min(560px, calc(100vw - 24px));
+      max-height: 40vh;
+      overflow: hidden;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(170, 34, 34, 0.92);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      color: #fff;
+      font: 12px/1.6 "Segoe UI", "Microsoft YaHei", -apple-system, sans-serif;
+      white-space: pre-wrap;
+      word-break: break-word;
+      pointer-events: none;
+    }
+  </style>
   <script>
-    window.addEventListener('error', (e) => {
-      document.documentElement.setAttribute('data-error', `${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
-    });
-    window.addEventListener('unhandledrejection', (e) => {
-      const r = e.reason;
-      document.documentElement.setAttribute('data-error', 'rejection: ' + ((r && (r.stack || r.message)) || r));
-    });
+    (() => {
+      const show = (msg) => {
+        window.__LAST_ERROR__ = msg;
+        document.documentElement.setAttribute('data-error', msg);
+        const el = document.getElementById('err');
+        if (el) {
+          el.hidden = false;
+          el.textContent = msg;
+        }
+      };
+      window.__SHOW_ERROR__ = show;
+      window.addEventListener('error', (e) => {
+        show(`${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        const r = e.reason;
+        show('rejection: ' + ((r && (r.stack || r.message)) || r));
+      });
+    })();
   </script>
 </head>
 <body>
   <canvas id="scene"></canvas>
+  <div id="err" hidden></div>
   <audio id="bgm" src="./audio/jingle-bells.mp3" loop preload="auto"></audio>
   <script type="module" src="./renderer/overlay.js"></script>
 </body>

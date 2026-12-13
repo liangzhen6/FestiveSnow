@@ -15,6 +15,25 @@ const layerParam = params.get('layer');
 const isBack = meta.layer === 'back' || layerParam === 'back';
 const layered = meta.layer === 'front' || meta.layer === 'back' || layerParam === 'front' || layerParam === 'back';
 
+function reportDebug(message) {
+  const tauri = window.__TAURI__;
+  if (tauri?.core?.invoke) tauri.core.invoke('debug_log', { message }).catch(() => {});
+}
+function reportError(message) {
+  window.__LAST_ERROR__ = message;
+  document.documentElement.setAttribute('data-error', message);
+  if (typeof window.__SHOW_ERROR__ === 'function') window.__SHOW_ERROR__(message);
+  reportDebug(message);
+}
+if (window.__LAST_ERROR__) reportDebug('boot-error: ' + window.__LAST_ERROR__);
+window.addEventListener('error', (e) => {
+  reportError(`error: ${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason;
+  reportError('rejection: ' + ((r && (r.stack || r.message)) || r));
+});
+
 // 悬停/拖动雪球时短暂取消鼠标穿透，避免拖动雪球时把下面的窗口一起拖走。
 // 只在指针真的压在雪球上时开启，离开后立刻恢复穿透。
 let captureOn = false;
@@ -181,6 +200,7 @@ function advanceAndDraw(now) {
     if (!loggedError) {
       loggedError = true;
       console.error('[节日雪] 渲染出错', err);
+      reportError(`render-error: ${(err && (err.stack || err.message)) || err}`);
     }
   }
 }
@@ -191,8 +211,10 @@ function frame(now) {
   raf = requestAnimationFrame(frame);
 }
 
-// 兜底：部分 WebView 会把窗口误判为 hidden 而暂停 rAF，此时用定时器接管
+// 兜底：部分 WebView 会把窗口误判为 hidden 而暂停 rAF，此时用定时器接管；
+// 同时兜住 Windows 上偶发的 resize 事件丢失，保证画布始终铺满窗口。
 setInterval(() => {
+  if (window.innerWidth !== scene.w || window.innerHeight !== scene.h) resize();
   if (!raf || scene.paused) return;
   const now = performance.now();
   if (now - lastRafAt < 1000) return;
@@ -371,12 +393,40 @@ async function pollSurfaces() {
   let moved = false;
   try {
     const payload = await tauri.core.invoke('get_surfaces');
+    if (!pollSurfaces.logged) {
+      pollSurfaces.logged = true;
+      const summary = (payload.displays || [])
+        .map((d, i) => {
+          const dock = d.dock
+            ? `${Math.round(d.dock.x)},${Math.round(d.dock.y)},${Math.round(d.dock.w)}`
+            : 'none';
+          return `#${i} ${Math.round(d.width)}x${Math.round(d.height)} wins=${(d.windows || []).length} dock=${dock}`;
+        })
+        .join(' | ');
+      reportDebug(`surfaces ${meta.label}: ${summary}`);
+    }
     moved = scene.snow.applySurfaces(
       payload,
       Number.isInteger(meta.index) ? meta.index : undefined,
+      meta.platform === 'windows',
     ) === true;
+    const d = scene.snow.display;
+    if (
+      d &&
+      !pollSurfaces.sizeLogged &&
+      (Math.abs(d.width - scene.w) > 12 || Math.abs(d.height - scene.h) > 12)
+    ) {
+      pollSurfaces.sizeLogged = true;
+      reportDebug(
+        `size mismatch ${meta.label} index=${meta.index} css=${scene.w}x${scene.h} display=${d.width}x${d.height} dpr=${window.devicePixelRatio}`,
+      );
+    }
   } catch (err) {
     // 窗口列表偶尔读不到时保持现状，不影响飘雪
+    if (!pollSurfaces.errorLogged) {
+      pollSurfaces.errorLogged = true;
+      reportDebug(`surfaces-error ${meta.label}: ${(err && (err.stack || err.message)) || err}`);
+    }
   } finally {
     surfacesBusy = false;
   }
@@ -390,6 +440,10 @@ resize();
 
 async function boot() {
   const tauri = window.__TAURI__;
+  if (!isPreview && meta.label && (!tauri || !tauri.core)) {
+    // 真实覆盖层拿不到 Tauri 注入时，会退化成纯预览：没有窗口承接面和指针交互。
+    reportError('tauri-global-missing');
+  }
   if (isPreview || !tauri || !tauri.core) {
     applyState({
       settings: {
@@ -428,6 +482,9 @@ async function boot() {
   }
 
   try {
+    reportDebug(
+      `boot ${meta.label || 'preview'} index=${meta.index} back=${isBack} css=${window.innerWidth}x${window.innerHeight} dpr=${window.devicePixelRatio} meta=${JSON.stringify(meta)}`,
+    );
     const state = await tauri.core.invoke('get_state');
     applyState(state);
     await tauri.event.listen('settings:changed', (e) => applyState(e.payload));
@@ -435,13 +492,31 @@ async function boot() {
     if (isBack) return;
     await tauri.event.listen('effect:trigger', (e) => scene.theme?.trigger(e.payload));
     await tauri.event.listen('pointer:move', (e) => {
-      const d = scene.snow.display;
-      if (!d || !e || !e.payload) return;
-      const x = e.payload.x - d.x;
-      const y = e.payload.y - d.y;
+      const p = e && e.payload;
+      if (!p) return;
+      let x;
+      let y;
+      if (p.local) {
+        // Windows：坐标已经换算成本屏局部 CSS 像素，并带显示器索引。
+        if (
+          Number.isInteger(p.display) &&
+          Number.isInteger(meta.index) &&
+          p.display !== meta.index
+        ) {
+          return;
+        }
+        x = p.x;
+        y = p.y;
+      } else {
+        // macOS：全局屏幕点，减去当前显示器原点。
+        const d = scene.snow.display;
+        if (!d) return;
+        x = p.x - d.x;
+        y = p.y - d.y;
+      }
       if (x > -60 && x < scene.w + 60 && y > -60 && y < scene.h + 60) {
         const now = performance.now() / 1000;
-        const down = !!e.payload.down;
+        const down = !!p.down;
         // 主题装饰 / 小人物优先接管按住拖动；其余事件交给雪球系统
         let handled = scene.theme?.pointerMove?.(x, y, now, down) === true;
         if (!handled) handled = scene.pets?.pointerMove?.(x, y, now, down) === true;
@@ -463,6 +538,7 @@ async function boot() {
     pollSurfaces();
   } catch (err) {
     console.error('[节日雪] 初始化失败', err);
+    reportError(`boot-failed: ${(err && (err.stack || err.message)) || err}`);
   }
 }
 
