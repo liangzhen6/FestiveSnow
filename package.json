@@ -5,6 +5,7 @@
   "type": "module",
   "description": "节日雪 FestiveSnow —— 跨平台（Windows / macOS）桌面节日飘雪与节气装饰",
   "scripts": {
+    "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "build:mac": "tauri build --bundles app,dmg",
