@@ -410,6 +410,18 @@ async function pollSurfaces() {
       Number.isInteger(meta.index) ? meta.index : undefined,
       meta.platform === 'windows',
     ) === true;
+    const unit = scene.snow.unitScale;
+    if (
+      unit &&
+      (Math.abs(unit.x - 1) > 0.01 || Math.abs(unit.y - 1) > 0.01) &&
+      !pollSurfaces.unitLogged
+    ) {
+      pollSurfaces.unitLogged = true;
+      const raw = Number.isInteger(meta.index) ? payload.displays[meta.index] : null;
+      reportDebug(
+        `unit-scale ${meta.label}: sx=${unit.x.toFixed(4)} sy=${unit.y.toFixed(4)} css=${scene.w}x${scene.h} raw=${raw ? `${raw.width}x${raw.height}` : '?'} dpr=${window.devicePixelRatio}`,
+      );
+    }
     const d = scene.snow.display;
     if (
       d &&
@@ -505,8 +517,11 @@ async function boot() {
         ) {
           return;
         }
-        x = p.x;
-        y = p.y;
+        // Windows 指针也按后端 scale_factor 换算，和雪面用同一个
+        // 「CSS 视口 / 显示器尺寸」比例校正。
+        const ps = scene.snow.pointerScale || { x: 1, y: 1 };
+        x = p.x * ps.x;
+        y = p.y * ps.y;
       } else {
         // macOS：全局屏幕点，减去当前显示器原点。
         const d = scene.snow.display;

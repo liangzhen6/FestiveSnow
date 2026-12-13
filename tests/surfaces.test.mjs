@@ -893,3 +893,51 @@ test('积雪完全抖落后不再绘制残留雪线', () => {
   snow.drawSurface(ctx, s, 0);
   assert.equal(calls, 0, '零积雪时不应该画任何线条');
 });
+
+test('Windows 的 scale_factor 与 WebView 比例不一致时换算到 CSS 视口', () => {
+  const sc = { w: 1402, h: 789, theme: null };
+  const snow = new Snow(sc);
+  snow.applySurfaces(
+    {
+      displays: [
+        {
+          x: 0,
+          y: 0,
+          width: 1920,
+          height: 1080,
+          windows: [{ id: 'w1', x: 286, y: -8, w: 1114, h: 677, pile: true }],
+          dock: { id: 'dock', x: 0, y: 1032, w: 1920, h: 48, pile: true },
+        },
+      ],
+    },
+    0,
+    true,
+  );
+  assert.ok(Math.abs(snow.dock.y - 1032 * (1402 / 1920)) < 0.5, '任务栏雪面应换算到 CSS 坐标');
+  assert.ok(Math.abs(snow.pointerScale.x - 1402 / 1920) < 0.001, '指针应使用同一比例');
+  assert.equal(snow.surfaces.find((s) => s.kind === 'window').y, 0, '负的窗口顶边应夹到 0');
+});
+
+test('Windows scale_factor 正确时不做二次缩放', () => {
+  const sc = { w: 1402, h: 789, theme: null };
+  const snow = new Snow(sc);
+  snow.applySurfaces(
+    {
+      displays: [
+        {
+          x: 0,
+          y: 0,
+          width: 1402,
+          height: 789,
+          windows: [{ id: 'w1', x: 209, y: 100, w: 813, h: 494, pile: true }],
+          dock: { id: 'dock', x: 0, y: 753, w: 1402, h: 35, pile: true },
+        },
+      ],
+    },
+    0,
+    true,
+  );
+  assert.equal(snow.dock.y, 753);
+  assert.equal(snow.surfaces.find((s) => s.kind === 'window').y, 100);
+  assert.deepEqual(snow.pointerScale, { x: 1, y: 1 });
+});

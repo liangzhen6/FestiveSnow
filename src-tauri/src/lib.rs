@@ -368,9 +368,15 @@ fn create_panel(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .skip_taskbar(true)
         .visible(false)
         .focused(false)
+        .zoom_hotkeys_enabled(false)
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .background_color(Color(0, 0, 0, 0))
         .build()?;
+
+    // 强制 100% 页面缩放：部分 Windows 设备会把 WebView2 的 zoom 恢复成
+    // 1.37 之类的值，导致 CSS 视口和窗口物理尺寸不一致。
+    #[cfg(windows)]
+    let _ = panel.set_zoom(1.0);
 
     let hide_target = panel.clone();
     panel.on_window_event(move |event| {
@@ -450,6 +456,8 @@ fn toggle_panel(app: &AppHandle) {
         let _ = win.hide();
     } else {
         position_panel(app, &win);
+        #[cfg(windows)]
+        let _ = win.set_zoom(1.0);
         let _ = win.show();
         let _ = win.set_focus();
         #[cfg(target_os = "macos")]
@@ -539,11 +547,15 @@ fn create_layer(
         .focusable(false)
         .focused(false)
         .visible(false)
+        .zoom_hotkeys_enabled(false)
         .shadow(false)
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .background_color(Color(0, 0, 0, 0))
         .initialization_script(script)
         .build()?;
+
+    #[cfg(windows)]
+    let _ = win.set_zoom(1.0);
 
     // 这些调用失败不应让整个覆盖层消失：builder 已经给了正确尺寸，
     // 后面还会再设一次；穿透失败也可以继续渲染。
@@ -570,6 +582,9 @@ fn create_layer(
     // show 之后再设一次，确保画布真的铺满整块屏幕。
     let _ = win.set_size(PhysicalSize::new(size.width, size.height));
     let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
+    // WebView2 可能在页面加载后恢复上次的 zoom，这里再归一次。
+    #[cfg(windows)]
+    let _ = win.set_zoom(1.0);
 
     let inner = win
         .inner_size()

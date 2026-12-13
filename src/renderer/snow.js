@@ -189,8 +189,43 @@ export class Snow {
       ) || (Number.isInteger(index) ? displays[index] : null) || displays[0];
     }
     if (!d) return;
+
+    let windows = d.windows || [];
+    let dock = d.dock || null;
+    this.pointerScale = { x: 1, y: 1 };
+
+    // Windows 上 tao 偶尔把 scale_factor 报成 1，而 WebView2 的实际
+    // devicePixelRatio 是 1.37（窗口 1920×1080、CSS 视口 1402×789）。
+    // 后端坐标是按 scale_factor 换算的，所以这里再用「CSS 视口 / 后端显示器尺寸」
+    // 统一缩放一次；比例接近 1 时不会改变坐标。
+    if (trustIndex && d.width > 40 && d.height > 40 && this.scene.w > 100 && this.scene.h > 100) {
+      const sx = this.scene.w / d.width;
+      const sy = this.scene.h / d.height;
+      const map = (r) => ({
+        ...r,
+        x: r.x * sx,
+        // 最大化窗口的 DWM 顶边可能是 -8，雪线会被画到屏幕外；夹到 0。
+        y: Math.max(0, r.y * sy),
+        w: r.w * sx,
+        h: r.h * sy,
+      });
+      windows = windows.map(map);
+      dock = dock ? map(dock) : null;
+      d = {
+        ...d,
+        x: d.x * sx,
+        y: d.y * sy,
+        width: this.scene.w,
+        height: this.scene.h,
+        windows,
+        dock,
+      };
+      this.pointerScale = { x: sx, y: sy };
+    }
+
     this.display = d;
-    return this.syncSurfaces(d.windows || [], d.dock || null);
+    this.unitScale = { ...this.pointerScale };
+    return this.syncSurfaces(windows, dock);
   }
 
   setSurfaces(windows, dockRect) {
