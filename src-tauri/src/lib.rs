@@ -567,17 +567,9 @@ fn create_layer(
 
     win.show()?;
     // Windows 上隐藏窗口的第一次 set_size 偶尔会被 WebView2 忽略，
-    // show 之后再设一次，并延迟再兜一次，确保画布真的铺满整块屏幕。
+    // show 之后再设一次，确保画布真的铺满整块屏幕。
     let _ = win.set_size(PhysicalSize::new(size.width, size.height));
     let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
-    {
-        let settle = win.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(160));
-            let _ = settle.set_size(PhysicalSize::new(size.width, size.height));
-            let _ = settle.set_position(PhysicalPosition::new(pos.x, pos.y));
-        });
-    }
 
     let inner = win
         .inner_size()
