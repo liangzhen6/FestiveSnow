@@ -1,0 +1,469 @@
+// 透明全屏覆盖层的渲染入口
+
+import { DEFAULT_SETTINGS, resolveTheme } from './core.js';
+import { Snow } from './snow.js';
+import { Pets } from './pets.js';
+import { ChristmasTheme } from './christmas.js';
+import { SpringTheme } from './spring.js';
+
+const params = new URLSearchParams(location.search);
+const isPreview = params.get('preview') === '1';
+const previewTheme = params.get('theme');
+const previewEffect = params.get('effect');
+const meta = window.__OVERLAY_META__ || {};
+const layerParam = params.get('layer');
+const isBack = meta.layer === 'back' || layerParam === 'back';
+const layered = meta.layer === 'front' || meta.layer === 'back' || layerParam === 'front' || layerParam === 'back';
+
+// 悬停/拖动雪球时短暂取消鼠标穿透，避免拖动雪球时把下面的窗口一起拖走。
+// 只在指针真的压在雪球上时开启，离开后立刻恢复穿透。
+let captureOn = false;
+let captureBusy = false;
+
+function setCapture(tauri, active) {
+  if (isPreview || !meta.label || !tauri?.core) return;
+  if (captureBusy || captureOn === active) return;
+  captureOn = active;
+  captureBusy = true;
+  tauri.core
+    .invoke('set_pointer_capture', { label: meta.label, active })
+    .catch(() => { captureOn = !active; })
+    .finally(() => { captureBusy = false; });
+}
+
+function syncCapture(tauri, x, y) {
+  if (isBack) return;
+  const want =
+    !!scene.snow.drag ||
+    !!scene.snow.ballAt(x, y) ||
+    !!scene.theme?.pointerOver?.(x, y) ||
+    !!scene.theme?.pointerActive?.() ||
+    !!scene.pets?.pointerOver?.(x, y) ||
+    !!scene.pets?.pointerActive?.();
+  if (want !== captureOn) setCapture(tauri, want);
+}
+
+
+const canvas = document.getElementById('scene');
+const ctx = canvas.getContext('2d');
+const bgm = document.getElementById('bgm');
+let musicOn = false;
+let activeTrack = null;
+
+// 两个主题各一首；授权信息见 AUDIO-LICENSES.md
+const MUSIC_TRACKS = {
+  christmas: './audio/jingle-bells.mp3',
+  spring: './audio/spring-edm.m4a',
+};
+
+const scene = {
+  w: 0,
+  h: 0,
+  dpr: 1,
+  insetTop: Number.isFinite(meta.insetTop) ? meta.insetTop : 24,
+  snow: null,
+  theme: null,
+  themeName: '',
+  settings: { ...DEFAULT_SETTINGS },
+  paused: false,
+  layered,
+  surfaceY(x) {
+    return this.snow ? this.snow.baseYAt(x) : this.h;
+  },
+};
+if (!isBack) {
+  scene.snow = new Snow(scene);
+  scene.pets = new Pets(scene);
+}
+
+// ---------- 尺寸 ----------
+
+function resize() {
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  scene.w = w;
+  scene.h = h;
+  scene.dpr = dpr;
+
+  if (!isBack) scene.snow.reset(w, h);
+  scene.theme?.layout(w, h);
+  if (!isBack) scene.pets.layout(w, h);
+  if (!isBack && isPreview) applyPreviewSurfaces();
+
+  if (scene.paused) draw(performance.now() / 1000);
+}
+
+// ---------- 主题 ----------
+
+function setTheme(name) {
+  if (scene.themeName === name || !scene.w) return;
+  scene.themeName = name;
+  scene.theme = name === 'spring' ? new SpringTheme(scene) : new ChristmasTheme(scene);
+  scene.theme.enabled = !!scene.settings.decorations;
+  scene.theme.layout(scene.w, scene.h);
+  if (!isBack) scene.pets.setTheme(name);
+}
+
+function syncMusic() {
+  if (!bgm || isPreview || isBack) return;
+  const theme = scene.themeName === 'spring' ? 'spring' : 'christmas';
+  const want = musicOn && (meta.index ?? 0) === 0;
+  if (!want) {
+    if (!bgm.paused) bgm.pause();
+    return;
+  }
+  const track = MUSIC_TRACKS[theme];
+  if (activeTrack !== track) {
+    bgm.pause();
+    bgm.src = track;
+    activeTrack = track;
+    bgm.load();
+  }
+  bgm.volume = theme === 'spring' ? 0.44 : 0.5;
+  if (bgm.paused) bgm.play().catch(() => {});
+}
+
+function applyState(state) {
+  const s = { ...DEFAULT_SETTINGS, ...(state && state.settings ? state.settings : {}) };
+  scene.settings = s;
+  scene.paused = !!s.paused;
+
+  if (!isBack) scene.snow.setIntensity(s.intensity);
+  const resolved = resolveTheme(s.theme);
+  setTheme(resolved);
+  if (scene.theme) scene.theme.enabled = !!s.decorations;
+  if (!isBack) {
+    musicOn = !!s.music;
+    syncMusic();
+  }
+
+  // 背景层窗口压在普通窗口下面，rAF 可能被系统暂停；
+  // 主题切换时主动重绘一次，避免旧的春联 / 灯笼残留在画布上
+  if (isBack) draw(clock);
+
+  if (scene.paused) {
+    stopLoop();
+    draw(performance.now() / 1000);
+  } else {
+    startLoop();
+  }
+}
+
+// ---------- 主循环 ----------
+
+let raf = 0;
+let last = 0;
+let clock = 0;
+let lastRafAt = 0;
+let loggedError = false;
+
+function advanceAndDraw(now) {
+  const dt = last ? Math.min(0.05, Math.max(0, (now - last) / 1000)) : 0.016;
+  last = now;
+  clock += dt;
+
+  try {
+    if (!isBack) {
+      scene.snow.update(dt, clock);
+      scene.theme?.update(dt, clock);
+      scene.pets.update(dt, clock);
+    }
+    draw(clock);
+  } catch (err) {
+    if (!loggedError) {
+      loggedError = true;
+      console.error('[节日雪] 渲染出错', err);
+    }
+  }
+}
+
+function frame(now) {
+  lastRafAt = now;
+  advanceAndDraw(now);
+  raf = requestAnimationFrame(frame);
+}
+
+// 兜底：部分 WebView 会把窗口误判为 hidden 而暂停 rAF，此时用定时器接管
+setInterval(() => {
+  if (!raf || scene.paused) return;
+  const now = performance.now();
+  if (now - lastRafAt < 1000) return;
+  advanceAndDraw(now);
+}, 16);
+
+function startLoop() {
+  if (raf) return;
+  last = 0;
+  lastRafAt = 0;
+  raf = requestAnimationFrame(frame);
+}
+
+function stopLoop() {
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+}
+
+function draw(t) {
+  if (isBack) {
+    ctx.clearRect(0, 0, scene.w, scene.h);
+    scene.theme?.drawBackDecor?.(ctx, t);
+    return;
+  }
+  if (isPreview) drawPreviewDesktop();
+  else ctx.clearRect(0, 0, scene.w, scene.h);
+
+  const theme = scene.theme;
+  if (!theme) return;
+
+  scene.snow.drawFlakes(ctx, t, 0);
+  theme.drawSkyBack(ctx, t);
+  theme.drawHanging(ctx, t);
+  scene.snow.drawFlakes(ctx, t, 1);
+  theme.drawGroundDecor(ctx, t);
+  scene.snow.drawSurfaces(ctx, t);
+  theme.drawWindowDecor(ctx, t);
+  scene.snow.drawBalls(ctx, t);
+  scene.pets.draw(ctx, t);
+  theme.drawItems(ctx, t);
+  theme.drawMotes(ctx, t);
+  theme.drawSkyFront(ctx, t);
+  scene.snow.drawFlakes(ctx, t, 2);
+  scene.snow.drawParticles(ctx);
+}
+
+// ---------- 预览用假桌面（仅开发截图时使用，不读取真实桌面） ----------
+
+function drawPreviewDesktop() {
+  const { w, h } = scene;
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, '#0d1830');
+  bg.addColorStop(0.45, '#1f2c4b');
+  bg.addColorStop(1, '#0f1729');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // 柔光
+  for (const [cx, cy, r, color] of [
+    [w * 0.22, h * 0.24, w * 0.4, 'rgba(86,120,190,0.22)'],
+    [w * 0.82, h * 0.72, w * 0.38, 'rgba(120,80,160,0.16)'],
+    [w * 0.6, h * 0.1, w * 0.3, 'rgba(70,140,150,0.12)'],
+  ]) {
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // 模拟菜单栏
+  const barH = Math.max(22, scene.insetTop);
+  ctx.fillStyle = 'rgba(6,10,18,0.55)';
+  ctx.fillRect(0, 0, w, barH);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.beginPath();
+  ctx.arc(24, barH / 2, 4, 0, Math.PI * 2);
+  ctx.fill();
+  for (let i = 0; i < 6; i++) {
+    ctx.fillStyle = `rgba(255,255,255,${0.35 + i * 0.04})`;
+    ctx.fillRect(w - 210 + i * 30, barH / 2 - 3, 16, 6);
+  }
+
+  mockWindow(w * 0.055, h * 0.22, w * 0.36, h * 0.46, 'light');
+  mockWindow(w * 0.58, h * 0.4, w * 0.3, h * 0.38, 'dark');
+
+  // 模拟程序坞
+  const dx = w * 0.12;
+  const dy = h * 0.925;
+  const dw = w * 0.76;
+  const dh = Math.max(40, h * 0.075);
+  ctx.fillStyle = 'rgba(18,24,38,0.68)';
+  ctx.beginPath();
+  ctx.roundRect(dx, dy, dw, dh, Math.min(24, dh * 0.3));
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const iconSize = dh * 0.5;
+  const gap = iconSize * 0.6;
+  const total = 9 * iconSize + 8 * gap;
+  let ix = dx + (dw - total) / 2;
+  const iy = dy + (dh - iconSize) / 2;
+  const palette = ['#5b8ff9', '#f6bd16', '#5ad8a6', '#e8684a', '#6dc8ec', '#9270ca', '#ff9d4d', '#269a99', '#ff99c3'];
+  for (let i = 0; i < 9; i++) {
+    ctx.fillStyle = palette[i];
+    ctx.globalAlpha = 0.92;
+    ctx.beginPath();
+    ctx.roundRect(ix, iy, iconSize, iconSize, iconSize * 0.24);
+    ctx.fill();
+    ix += iconSize + gap;
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 预览模式下用假窗口 / 假 Dock 喂给积雪模型，截图时也能看到窗口顶面积雪
+function applyPreviewSurfaces() {
+  const { w, h } = scene;
+  scene.snow.setSurfaces(
+    [
+      { id: 'preview-a', x: w * 0.055, y: h * 0.22, w: w * 0.36 },
+      { id: 'preview-b', x: w * 0.58, y: h * 0.4, w: w * 0.3 },
+    ],
+    { x: w * 0.12, y: h * 0.925, w: w * 0.76 },
+  );
+}
+
+function mockWindow(x, y, w, h, tone) {
+  const light = tone === 'light';
+  const bg = light ? 'rgba(244,247,252,0.94)' : 'rgba(22,27,40,0.94)';
+  const line = light ? 'rgba(40,55,85,0.18)' : 'rgba(255,255,255,0.12)';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 40;
+  ctx.shadowOffsetY = 16;
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 14);
+  ctx.fill();
+  ctx.restore();
+
+  // 标题栏
+  ctx.fillStyle = light ? 'rgba(230,236,246,0.95)' : 'rgba(34,40,58,0.95)';
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, 34, [14, 14, 0, 0]);
+  ctx.fill();
+
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = ['#ff6159', '#ffbd2e', '#28c941'][i];
+    ctx.beginPath();
+    ctx.arc(x + 18 + i * 16, y + 17, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 内容行
+  for (let i = 0; i < 7; i++) {
+    ctx.fillStyle = line;
+    const lw = w * (0.28 + ((i * 37) % 50) / 100);
+    ctx.beginPath();
+    ctx.roundRect(x + 24, y + 64 + i * 24, lw, 8, 4);
+    ctx.fill();
+  }
+}
+
+// ---------- 启动 ----------
+
+let surfacesBusy = false;
+let surfacesTimer = 0;
+
+async function pollSurfaces() {
+  const tauri = window.__TAURI__;
+  if (isPreview || !tauri || !tauri.core || surfacesBusy) return;
+  surfacesBusy = true;
+  let moved = false;
+  try {
+    const payload = await tauri.core.invoke('get_surfaces');
+    moved = scene.snow.applySurfaces(
+      payload,
+      Number.isInteger(meta.index) ? meta.index : undefined,
+    ) === true;
+  } catch (err) {
+    // 窗口列表偶尔读不到时保持现状，不影响飘雪
+  } finally {
+    surfacesBusy = false;
+  }
+  // 窗口正在移动时高频刷新，静止时降回低频，减少开销
+  clearTimeout(surfacesTimer);
+  surfacesTimer = setTimeout(pollSurfaces, moved ? 70 : 480);
+}
+
+window.addEventListener('resize', resize);
+resize();
+
+async function boot() {
+  const tauri = window.__TAURI__;
+  if (isPreview || !tauri || !tauri.core) {
+    applyState({
+      settings: {
+        theme: previewTheme || 'auto',
+        intensity: params.get('intensity') || 'medium',
+        decorations: params.get('decor') !== '0',
+        paused: false,
+      },
+    });
+
+    const warm = Number(params.get('warm') || 0);
+    if (warm > 0) {
+      // 预热模拟：用于开发截图，瞬间推进指定秒数的画面
+      stopLoop();
+      const step = 1 / 60;
+      const advance = (seconds) => {
+        const steps = Math.max(0, Math.round(seconds * 60));
+        for (let i = 0; i < steps; i++) {
+          clock += step;
+          if (isBack) continue;
+          scene.snow.update(step, clock);
+          scene.theme?.update(step, clock);
+          scene.pets.update(step, clock);
+        }
+      };
+      const delay = Math.min(warm, Math.max(0, Number(params.get('effectDelay') || 0)));
+      advance(warm - delay);
+      if (previewEffect) scene.theme?.trigger(previewEffect);
+      advance(delay);
+      if (params.get('snowman') === '1') scene.snow.demoSnowman();
+      draw(clock);
+    } else if (previewEffect) {
+      setTimeout(() => scene.theme?.trigger(previewEffect), 1200);
+    }
+    return;
+  }
+
+  try {
+    const state = await tauri.core.invoke('get_state');
+    applyState(state);
+    await tauri.event.listen('settings:changed', (e) => applyState(e.payload));
+    // 背景层只需要跟随主题/装饰开关，不处理交互、声音与窗口轮询
+    if (isBack) return;
+    await tauri.event.listen('effect:trigger', (e) => scene.theme?.trigger(e.payload));
+    await tauri.event.listen('pointer:move', (e) => {
+      const d = scene.snow.display;
+      if (!d || !e || !e.payload) return;
+      const x = e.payload.x - d.x;
+      const y = e.payload.y - d.y;
+      if (x > -60 && x < scene.w + 60 && y > -60 && y < scene.h + 60) {
+        const now = performance.now() / 1000;
+        const down = !!e.payload.down;
+        // 主题装饰 / 小人物优先接管按住拖动；其余事件交给雪球系统
+        let handled = scene.theme?.pointerMove?.(x, y, now, down) === true;
+        if (!handled) handled = scene.pets?.pointerMove?.(x, y, now, down) === true;
+        if (handled) scene.snow.syncPointer(x, y, now);
+        else scene.snow.pointerMove(x, y, now, down);
+        syncCapture(tauri, x, y);
+      } else if (
+        captureOn ||
+        scene.snow.drag ||
+        scene.theme?.pointerActive?.() ||
+        scene.pets?.pointerActive?.()
+      ) {
+        scene.snow.cancelPointer();
+        scene.theme?.cancelPointer?.();
+        scene.pets?.cancelPointer?.();
+        setCapture(tauri, false);
+      }
+    });
+    pollSurfaces();
+  } catch (err) {
+    console.error('[节日雪] 初始化失败', err);
+  }
+}
+
+boot();

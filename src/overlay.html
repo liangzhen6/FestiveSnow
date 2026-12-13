@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>节日雪</title>
+  <link rel="stylesheet" href="./styles/overlay.css" />
+  <script>
+    window.addEventListener('error', (e) => {
+      document.documentElement.setAttribute('data-error', `${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const r = e.reason;
+      document.documentElement.setAttribute('data-error', 'rejection: ' + ((r && (r.stack || r.message)) || r));
+    });
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <audio id="bgm" src="./audio/jingle-bells.mp3" loop preload="auto"></audio>
+  <script type="module" src="./renderer/overlay.js"></script>
+</body>
+</html>

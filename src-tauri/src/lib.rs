@@ -1,0 +1,788 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::window::Color;
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
+
+#[cfg(target_os = "macos")]
+use objc::{msg_send, runtime::Object, sel, sel_impl};
+
+mod surfaces;
+
+const PANEL_W: f64 = 420.0;
+const PANEL_H: f64 = 700.0;
+
+// ---------- 设置 ----------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    theme: String,
+    intensity: String,
+    decorations: bool,
+    paused: bool,
+    music: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "auto".into(),
+            intensity: "medium".into(),
+            decorations: true,
+            paused: false,
+            music: false,
+        }
+    }
+}
+
+fn sanitize(mut s: Settings) -> Settings {
+    if !matches!(s.theme.as_str(), "auto" | "christmas" | "spring") {
+        s.theme = "auto".into();
+    }
+    if !matches!(s.intensity.as_str(), "light" | "medium" | "heavy") {
+        s.intensity = "medium".into();
+    }
+    s
+}
+
+struct AppState {
+    settings: Mutex<Settings>,
+    monitors_sig: Mutex<String>,
+}
+
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("settings.json"))
+}
+
+fn load_settings(app: &AppHandle) -> Settings {
+    if let Some(p) = settings_path(app) {
+        if let Ok(data) = fs::read_to_string(&p) {
+            if let Ok(s) = serde_json::from_str::<Settings>(&data) {
+                return sanitize(s);
+            }
+        }
+    }
+    Settings::default()
+}
+
+fn save_settings(app: &AppHandle, s: &Settings) {
+    if let Some(p) = settings_path(app) {
+        if let Some(dir) = p.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Ok(data) = serde_json::to_string_pretty(s) {
+            let _ = fs::write(&p, data);
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct StatePayload {
+    settings: Settings,
+    login: bool,
+    version: String,
+}
+
+fn build_payload(app: &AppHandle) -> StatePayload {
+    let settings = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let login = app.autolaunch().is_enabled().unwrap_or(false);
+    StatePayload {
+        settings,
+        login,
+        version: app.package_info().version.to_string(),
+    }
+}
+
+fn update_settings(app: &AppHandle, patch: Value) {
+    {
+        let state = app.state::<AppState>();
+        let mut s = match state.settings.lock() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+
+        if let Some(v) = patch.get("theme").and_then(|v| v.as_str()) {
+            if matches!(v, "auto" | "christmas" | "spring") {
+                s.theme = v.to_string();
+            }
+        }
+        if let Some(v) = patch.get("intensity").and_then(|v| v.as_str()) {
+            if matches!(v, "light" | "medium" | "heavy") {
+                s.intensity = v.to_string();
+            }
+        }
+        if let Some(v) = patch.get("decorations").and_then(|v| v.as_bool()) {
+            s.decorations = v;
+        }
+        if let Some(v) = patch.get("paused").and_then(|v| v.as_bool()) {
+            s.paused = v;
+        }
+        if let Some(v) = patch.get("music").and_then(|v| v.as_bool()) {
+            s.music = v;
+        }
+
+        save_settings(app, &s);
+    }
+
+    refresh_tray_menu(app);
+    let _ = app.emit("settings:changed", build_payload(app));
+}
+
+// ---------- 命令 ----------
+
+#[tauri::command]
+fn get_state(app: AppHandle) -> StatePayload {
+    build_payload(&app)
+}
+
+#[tauri::command]
+fn set_settings(app: AppHandle, patch: Value) -> Settings {
+    update_settings(&app, patch);
+    app.state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_login(app: AppHandle, enabled: bool) -> bool {
+    let autolaunch = app.autolaunch();
+    let result = if enabled {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    };
+    if let Err(err) = result {
+        eprintln!("[festive] 设置开机自启失败: {err}");
+    }
+    let actual = autolaunch.is_enabled().unwrap_or(enabled);
+    refresh_tray_menu(&app);
+    actual
+}
+
+#[tauri::command]
+fn trigger_effect(app: AppHandle, kind: String) {
+    let paused = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.paused)
+        .unwrap_or(false);
+    if paused {
+        update_settings(&app, json!({ "paused": false }));
+    }
+    let _ = app.emit("effect:trigger", kind);
+}
+
+#[tauri::command]
+fn set_pointer_capture(app: AppHandle, label: String, active: bool) {
+    if !label.starts_with("overlay-") {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.set_ignore_cursor_events(!active);
+    }
+}
+
+#[tauri::command]
+fn get_surfaces(app: AppHandle) -> surfaces::SurfacesPayload {
+    surfaces::collect(&monitor_boxes(&app))
+}
+
+fn monitor_boxes(app: &AppHandle) -> Vec<surfaces::MonitorBox> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            surfaces::MonitorBox {
+                x: p.x as f64,
+                y: p.y as f64,
+                w: s.width as f64,
+                h: s.height as f64,
+                scale: m.scale_factor(),
+            }
+        })
+        .collect()
+}
+
+fn spawn_pointer_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut monitors = monitor_boxes(&app);
+        let mut tick: u32 = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            if tick % 45 == 0 {
+                monitors = monitor_boxes(&app);
+            }
+            tick = tick.wrapping_add(1);
+            if let Some((x, y, down)) = surfaces::pointer_position(&monitors) {
+                let _ = app.emit("pointer:move", json!({ "x": x, "y": y, "down": down }));
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn hide_panel(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("panel") {
+        let _ = win.hide();
+    }
+}
+
+// ---------- macOS 窗口层级 ----------
+
+#[cfg(target_os = "macos")]
+fn macos_set_window_level(win: &WebviewWindow, level: i64) {
+    if let Ok(ptr) = win.ns_window() {
+        unsafe {
+            let ns = ptr as *mut Object;
+            let _: () = msg_send![ns, setLevel: level];
+            // canJoinAllSpaces | stationary | fullScreenAuxiliary
+            let behavior: u64 = (1 << 0) | (1 << 4) | (1 << 8);
+            let _: () = msg_send![ns, setCollectionBehavior: behavior];
+        }
+    }
+}
+
+// ---------- 窗口 ----------
+
+fn create_panel(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let panel = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel.html".into()))
+        .title("节日雪")
+        .inner_size(PANEL_W, PANEL_H)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .focused(false)
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
+        .background_color(Color(0, 0, 0, 0))
+        .build()?;
+
+    let hide_target = panel.clone();
+    panel.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            // 延迟隐藏：给托盘点击留出切换时间，避免“失焦先隐藏、点击又打开”
+            let target = hide_target.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(180));
+                if !target.is_focused().unwrap_or(false) {
+                    let _ = target.hide();
+                }
+            });
+        }
+    });
+
+    #[cfg(target_os = "macos")]
+    macos_set_window_level(&panel, 1001);
+
+    Ok(panel)
+}
+
+fn position_panel(app: &AppHandle, win: &WebviewWindow) {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let Some(m) = monitor else { return };
+
+    let scale = m.scale_factor();
+    let size = win
+        .outer_size()
+        .unwrap_or_else(|_| PhysicalSize::new((PANEL_W * scale) as u32, (PANEL_H * scale) as u32));
+    let work = m.work_area();
+    let margin = (12.0 * scale) as i32;
+
+    let x = work.position.x + work.size.width as i32 - size.width as i32 - margin;
+    let y = if cfg!(target_os = "macos") {
+        work.position.y + margin
+    } else {
+        work.position.y + work.size.height as i32 - size.height as i32 - margin
+    };
+
+    let _ = win.set_size(PhysicalSize::new(size.width, size.height));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+
+fn toggle_panel(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("panel") else {
+        return;
+    };
+    if win.is_visible().unwrap_or(false) {
+        let _ = win.hide();
+    } else {
+        position_panel(app, &win);
+        let _ = win.show();
+        let _ = win.set_focus();
+        #[cfg(target_os = "macos")]
+        macos_set_window_level(&win, 1001);
+    }
+}
+
+fn create_overlay(
+    app: &AppHandle,
+    m: &Monitor,
+    index: usize,
+    stamp: u128,
+) -> tauri::Result<()> {
+    create_layer(app, m, index, stamp, "front")
+}
+
+fn create_backdrop(
+    app: &AppHandle,
+    m: &Monitor,
+    index: usize,
+    stamp: u128,
+) -> tauri::Result<()> {
+    create_layer(app, m, index, stamp, "back")
+}
+
+fn create_layer(
+    app: &AppHandle,
+    m: &Monitor,
+    index: usize,
+    stamp: u128,
+    layer: &str,
+) -> tauri::Result<()> {
+    let prefix = if layer == "back" { "backdrop" } else { "overlay" };
+    let label = format!("{prefix}-{stamp}-{index}");
+    let pos = m.position();
+    let size = m.size();
+    let work = m.work_area();
+
+    let mut inset_top = (work.position.y - pos.y).max(0);
+    if cfg!(target_os = "macos") {
+        // macOS 上若拿不到有效工作区，仍给菜单栏留出空间
+        inset_top = inset_top.max(28);
+    }
+    let inset_bottom =
+        ((pos.y + size.height as i32) - (work.position.y + work.size.height as i32)).max(0);
+
+    let meta = json!({
+        "index": index,
+        "label": label,
+        "layer": layer,
+        "insetTop": inset_top,
+        "insetBottom": inset_bottom,
+        "scaleFactor": m.scale_factor(),
+        "name": m.name(),
+        "width": size.width,
+        "height": size.height,
+    });
+    let script = format!("window.__OVERLAY_META__ = {meta};");
+
+    let base = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("overlay.html".into()))
+        .title("节日雪")
+        .position(0.0, 0.0)
+        .inner_size(1.0, 1.0)
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .skip_taskbar(true);
+    // 背景层（春联、横幅、灯笼）压在所有普通窗口之下；
+    // 前景层继续置顶，负责雪、人物和积雪。
+    let base = if layer == "back" {
+        base.always_on_top(false).always_on_bottom(true)
+    } else {
+        base.always_on_top(true)
+    };
+    let win = base
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .shadow(false)
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
+        .background_color(Color(0, 0, 0, 0))
+        .initialization_script(script)
+        .build()?;
+
+    win.set_size(PhysicalSize::new(size.width, size.height))?;
+    win.set_position(PhysicalPosition::new(pos.x, pos.y))?;
+    win.set_ignore_cursor_events(true)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        if layer != "back" {
+            macos_set_window_level(&win, 1000);
+        }
+        let _ = win.set_visible_on_all_workspaces(true);
+    }
+
+    win.show()?;
+    Ok(())
+}
+
+fn close_overlays(app: &AppHandle) {
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("overlay-") || label.starts_with("backdrop-") {
+            let _ = win.close();
+        }
+    }
+}
+
+fn rebuild_overlays(app: &AppHandle) -> tauri::Result<()> {
+    close_overlays(app);
+    let monitors = app.available_monitors()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    for (i, m) in monitors.iter().enumerate() {
+        if let Err(err) = create_backdrop(app, m, i, stamp) {
+            eprintln!("[festive] 创建背景层 {i} 失败: {err}");
+        }
+        if let Err(err) = create_overlay(app, m, i, stamp) {
+            eprintln!("[festive] 创建覆盖层 {i} 失败: {err}");
+        }
+    }
+    Ok(())
+}
+
+fn monitors_signature(app: &AppHandle) -> String {
+    let mut parts = Vec::new();
+    if let Ok(monitors) = app.available_monitors() {
+        for m in monitors.iter() {
+            let p = m.position();
+            let s = m.size();
+            let w = m.work_area();
+            parts.push(format!(
+                "{}x{}@{},{}|work:{},{} {}x{}|{}",
+                s.width,
+                s.height,
+                p.x,
+                p.y,
+                w.position.x,
+                w.position.y,
+                w.size.width,
+                w.size.height,
+                m.scale_factor()
+            ));
+        }
+    }
+    parts.sort();
+    parts.join(";")
+}
+
+fn spawn_monitor_watcher(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(2500));
+
+        let sig = monitors_signature(&app);
+        {
+            let state = app.state::<AppState>();
+            let current = match state.monitors_sig.lock() {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            if *current == sig {
+                continue;
+            }
+        }
+
+        let handle = app.clone();
+        let sig_for_main = sig.clone();
+        let _ = app.run_on_main_thread(move || {
+            match rebuild_overlays(&handle) {
+                Ok(()) => {
+                    if let Ok(mut current) = handle.state::<AppState>().monitors_sig.lock() {
+                        *current = sig_for_main;
+                    }
+                }
+                Err(err) => eprintln!("[festive] 重建覆盖层失败（稍后重试）: {err}"),
+            }
+        });
+    });
+}
+
+// ---------- 托盘 ----------
+
+fn build_tray_menu(app: &AppHandle, s: &Settings) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open_panel", "打开控制面板", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+
+    let theme_auto = CheckMenuItem::with_id(
+        app,
+        "theme:auto",
+        "自动（随节日切换）",
+        true,
+        s.theme == "auto",
+        None::<&str>,
+    )?;
+    let theme_christmas = CheckMenuItem::with_id(
+        app,
+        "theme:christmas",
+        "圣诞节",
+        true,
+        s.theme == "christmas",
+        None::<&str>,
+    )?;
+    let theme_spring = CheckMenuItem::with_id(
+        app,
+        "theme:spring",
+        "春节",
+        true,
+        s.theme == "spring",
+        None::<&str>,
+    )?;
+    let theme_menu = Submenu::with_items(
+        app,
+        "主题",
+        true,
+        &[&theme_auto, &theme_christmas, &theme_spring],
+    )?;
+
+    let snow_light = CheckMenuItem::with_id(
+        app,
+        "intensity:light",
+        "小雪",
+        true,
+        s.intensity == "light",
+        None::<&str>,
+    )?;
+    let snow_medium = CheckMenuItem::with_id(
+        app,
+        "intensity:medium",
+        "中雪",
+        true,
+        s.intensity == "medium",
+        None::<&str>,
+    )?;
+    let snow_heavy = CheckMenuItem::with_id(
+        app,
+        "intensity:heavy",
+        "大雪",
+        true,
+        s.intensity == "heavy",
+        None::<&str>,
+    )?;
+    let snow_menu = Submenu::with_items(
+        app,
+        "雪量",
+        true,
+        &[&snow_light, &snow_medium, &snow_heavy],
+    )?;
+
+    let decorations = CheckMenuItem::with_id(
+        app,
+        "toggle:decorations",
+        "显示节日装饰",
+        true,
+        s.decorations,
+        None::<&str>,
+    )?;
+    let paused = CheckMenuItem::with_id(
+        app,
+        "toggle:paused",
+        "暂停飘雪",
+        true,
+        s.paused,
+        None::<&str>,
+    )?;
+
+    let effect_sky = MenuItem::with_id(app, "effect:sky", "触发当前主题特效", true, None::<&str>)?;
+    let effect_plow = MenuItem::with_id(app, "effect:plow", "清扫积雪", true, None::<&str>)?;
+    let effect_menu = Submenu::with_items(app, "节日效果", true, &[&effect_sky, &effect_plow])?;
+
+    let sep2 = PredefinedMenuItem::separator(app)?;
+
+    let login_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let login = CheckMenuItem::with_id(
+        app,
+        "toggle:login",
+        "开机自启",
+        !cfg!(debug_assertions),
+        login_enabled,
+        None::<&str>,
+    )?;
+
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "退出节日雪", true, None::<&str>)?;
+
+    Menu::with_items(
+        app,
+        &[
+            &open,
+            &sep1,
+            &theme_menu,
+            &snow_menu,
+            &decorations,
+            &paused,
+            &effect_menu,
+            &sep2,
+            &login,
+            &sep3,
+            &quit,
+        ],
+    )
+}
+
+fn refresh_tray_menu(app: &AppHandle) {
+    let settings = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    if let Ok(menu) = build_tray_menu(app, &settings) {
+        if let Some(tray) = app.tray_by_id("main") {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}
+
+fn handle_menu_event(app: &AppHandle, id: &str) {
+    match id {
+        "open_panel" => toggle_panel(app),
+        "quit" => app.exit(0),
+        "effect:sky" => trigger_effect(app.clone(), "sky".into()),
+        "effect:plow" => trigger_effect(app.clone(), "plow".into()),
+        "toggle:decorations" => {
+            let current = app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .map(|s| s.decorations)
+                .unwrap_or(true);
+            update_settings(app, json!({ "decorations": !current }));
+        }
+        "toggle:paused" => {
+            let current = app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .map(|s| s.paused)
+                .unwrap_or(false);
+            update_settings(app, json!({ "paused": !current }));
+        }
+        "toggle:login" => {
+            let enabled = !app.autolaunch().is_enabled().unwrap_or(false);
+            let _ = set_login(app.clone(), enabled);
+        }
+        other => {
+            if let Some(theme) = other.strip_prefix("theme:") {
+                update_settings(app, json!({ "theme": theme }));
+            } else if let Some(level) = other.strip_prefix("intensity:") {
+                update_settings(app, json!({ "intensity": level }));
+            }
+        }
+    }
+}
+
+#[allow(deprecated)]
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {
+    let settings = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let menu = build_tray_menu(app, &settings)?;
+
+    #[cfg(target_os = "macos")]
+    let icon_bytes: &[u8] = include_bytes!("../icons/trayTemplate.png");
+    #[cfg(not(target_os = "macos"))]
+    let icon_bytes: &[u8] = include_bytes!("../icons/tray.png");
+
+    let icon = Image::from_bytes(icon_bytes)?;
+
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("节日雪 · FestiveSnow")
+        .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_panel(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+// ---------- 入口 ----------
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let handle = app.handle().clone();
+            let settings = load_settings(&handle);
+            app.manage(AppState {
+                settings: Mutex::new(settings),
+                monitors_sig: Mutex::new(String::new()),
+            });
+
+            create_panel(&handle)?;
+            create_tray(&handle)?;
+
+            let sig = monitors_signature(&handle);
+            if let Ok(mut current) = handle.state::<AppState>().monitors_sig.lock() {
+                *current = sig;
+            }
+
+            rebuild_overlays(&handle)?;
+            spawn_monitor_watcher(handle.clone());
+            spawn_pointer_watcher(handle.clone());
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            get_surfaces,
+            set_pointer_capture,
+            set_settings,
+            set_login,
+            trigger_effect,
+            quit_app,
+            hide_panel
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building 节日雪")
+        .run(|_app, _event| {});
+}

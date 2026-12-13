@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>节日雪 · 设置</title>
+  <link rel="stylesheet" href="./styles/panel.css" />
+</head>
+<body>
+  <main class="card" id="card">
+    <header class="hero">
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48">
+          <rect x="1" y="1" width="46" height="46" rx="13" fill="url(#markbg)" />
+          <g stroke="#fdf7ea" stroke-width="1.7" stroke-linecap="round" transform="translate(24 24)">
+            <path d="M0 -14V14M-12 -7L12 7M-12 7L12 -7" />
+            <path d="M-4.2 -11.2L0 -7l4.2 -4.2M-4.2 11.2L0 7l4.2 4.2" />
+            <path d="M-11.9 -2.6L-7 0l-4.9 2.6M11.9 -2.6L7 0l4.9 2.6" />
+          </g>
+          <circle cx="35" cy="12" r="4.6" fill="#e0483d" />
+          <path d="M35 8.4v-2" stroke="#f0cd8b" stroke-width="1" />
+          <defs>
+            <linearGradient id="markbg" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#22304f" />
+              <stop offset="1" stop-color="#0d1526" />
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <div class="titles">
+        <h1>节日雪 <span class="ver" id="ver">v0.1.0</span></h1>
+        <p>让桌面落满节日的雪</p>
+      </div>
+      <button class="close" id="close" title="收起面板">✕</button>
+    </header>
+
+    <section class="preview-wrap">
+      <div class="preview" id="preview"></div>
+      <div class="preview-meta">
+        <span class="live-dot"></span>
+        <span id="festivalCaption">圣诞季</span>
+        <span class="spacer"></span>
+        <span class="muted" id="themeName">圣诞主题</span>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="row-label">
+        <span>主题</span>
+        <label class="mini-switch">
+          <input type="checkbox" id="autoTheme" />
+          <span class="mini-track"><span class="mini-knob"></span></span>
+          <span>随节日自动切换</span>
+        </label>
+      </div>
+      <div class="theme-cards">
+        <button class="theme-card" data-theme="christmas">
+          <div class="art" id="artChristmas"></div>
+          <div class="card-label"><span>圣诞</span><span class="en">Christmas</span></div>
+          <span class="check">✓</span>
+        </button>
+        <button class="theme-card" data-theme="spring">
+          <div class="art" id="artSpring"></div>
+          <div class="card-label"><span>春节</span><span class="en">Spring Festival</span></div>
+          <span class="check">✓</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="row-label">
+        <span>雪量</span>
+        <span class="muted" id="snowDesc">中雪</span>
+      </div>
+      <div class="seg" id="intensitySeg">
+        <button data-v="light">小雪</button>
+        <button data-v="medium" class="active">中雪</button>
+        <button data-v="heavy">大雪</button>
+      </div>
+    </section>
+
+    <section class="block toggles">
+      <label class="toggle-row">
+        <span class="txt"><strong>节日装饰</strong><span>灯笼、圣诞树、彩灯与烟花</span></span>
+        <input type="checkbox" id="decor" checked />
+        <span class="switch"></span>
+      </label>
+      <label class="toggle-row" id="musicRow">
+        <span class="txt"><strong>背景音乐</strong><span id="musicNote">《铃儿响叮当》· 圣诞主题</span></span>
+        <input type="checkbox" id="music" />
+        <span class="switch"></span>
+      </label>
+      <label class="toggle-row">
+        <span class="txt"><strong>暂停飘雪</strong><span>画面静止，几乎不占用性能</span></span>
+        <input type="checkbox" id="paused" />
+        <span class="switch"></span>
+      </label>
+    </section>
+
+    <section class="actions">
+      <button class="primary" id="effectBtn">圣诞老人巡游</button>
+      <button class="secondary" id="plowBtn">清扫积雪</button>
+    </section>
+
+    <footer class="foot">
+      <label class="toggle-row compact">
+        <span class="txt"><strong>开机自启</strong></span>
+        <input type="checkbox" id="login" />
+        <span class="switch"></span>
+      </label>
+      <button class="quit" id="quit">退出应用</button>
+    </footer>
+
+    <p class="hint">点击面板外或按 Esc 收起 · 右键菜单栏图标可快速切换</p>
+  </main>
+  <script type="module" src="./renderer/panel.js"></script>
+</body>
+</html>
