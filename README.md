@@ -121,10 +121,21 @@ Windows 安装包建议在 Windows 机器或 CI 上构建（Tauri 官方不支�
 - **推送 tag**：`git tag v0.1.0 && git push origin v0.1.0`，构建完成后生成一个**草稿 Release**，包含 macOS universal `.dmg` 与 Windows `.exe`，检查无误后在 GitHub 上发布即可。
 - **手动触发**：在 Actions 页面选择 `Build` → `Run workflow`，不会创建 Release，安装包在该次运行的 Artifacts 中下载。
 
-macOS 默认不签名（首次打开按下方说明绕过 Gatekeeper）。如需签名与公证，在仓库 Secrets 中配置 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`，并取消工作流中对应注释。
+macOS 打包会自动完成代码签名、公证和钉票，用户下载后可直接打开。首次配置需要在仓库 Settings → Secrets and variables → Actions 中添加以下 secrets：
 
-> 未签名的 macOS 应用首次打开会被 Gatekeeper 拦截：右键应用 →「打开」，或执行
-> `xattr -cr /Applications/FestiveSnow.app`。Windows SmartScreen 同理，选择「仍要运行」。
+| Secret | 值 |
+| --- | --- |
+| `APPLE_CERTIFICATE` | 导出的 Developer ID Application 证书（.p12）的 base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | 导出 .p12 时设置的密码 |
+| `APPLE_SIGNING_IDENTITY` | 证书完整名称，如 `Developer ID Application: Name (TEAMID)` |
+| `APPLE_ID` | 证书所属开发者团队的 Apple ID 邮箱 |
+| `APPLE_PASSWORD` | 该 Apple ID 的 App 专用密码（不是账号密码） |
+| `APPLE_TEAM_ID` | 证书对应的 Team ID |
+
+缺少任一 secret 时，macOS 任务会在构建前直接报错并列出缺失项。
+
+> Windows 安装包暂未签名，首次运行 SmartScreen 会提示：选择「更多信息」→「仍要运行」。
+> macOS 版已签名并公证；如遇旧系统或网络原因仍被拦截，也可右键应用选择「打开」。
 
 ## 预览模式（开发用）
 
