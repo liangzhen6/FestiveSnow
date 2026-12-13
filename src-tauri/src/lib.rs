@@ -70,6 +70,17 @@ fn settings_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 static LAST_SURFACES_LOG: AtomicU64 = AtomicU64::new(0);
+// Windows 枚举明细：窗口集合变化时立即写，纯几何变化最多每 10 秒写一次，
+// 避免拖动窗口时把 debug.log 写爆（超过 512KB 会被整体清空）。
+struct SurfacesDiagState {
+    windows: String,
+    full: String,
+}
+static LAST_SURFACES_DIAG: Mutex<SurfacesDiagState> = Mutex::new(SurfacesDiagState {
+    windows: String::new(),
+    full: String::new(),
+});
+static LAST_SURFACES_DIAG_MS: AtomicU64 = AtomicU64::new(0);
 
 /// 把诊断信息追加到应用配置目录下的 debug.log。
 /// 只记录尺寸、坐标和错误，不记录窗口标题等用户内容。
@@ -173,6 +184,13 @@ fn update_settings(app: &AppHandle, patch: Value) {
             s.music = v;
         }
 
+        write_debug(
+            app,
+            &format!(
+                "settings patch={patch} -> theme={} intensity={} decorations={} paused={} music={}",
+                s.theme, s.intensity, s.decorations, s.paused, s.music
+            ),
+        );
         save_settings(app, &s);
     }
 
@@ -209,6 +227,10 @@ fn set_login(app: AppHandle, enabled: bool) -> bool {
         eprintln!("[festive] 设置开机自启失败: {err}");
     }
     let actual = autolaunch.is_enabled().unwrap_or(enabled);
+    write_debug(
+        &app,
+        &format!("autostart requested={enabled} actual={actual}"),
+    );
     refresh_tray_menu(&app);
     actual
 }
@@ -224,6 +246,7 @@ fn trigger_effect(app: AppHandle, kind: String) {
     if paused {
         update_settings(&app, json!({ "paused": false }));
     }
+    write_debug(&app, &format!("trigger effect: {kind}"));
     let _ = app.emit("effect:trigger", kind);
 }
 
@@ -241,11 +264,41 @@ fn set_pointer_capture(app: AppHandle, label: String, active: bool) {
 fn get_surfaces(app: AppHandle) -> surfaces::SurfacesPayload {
     let payload = surfaces::collect(&monitor_boxes(&app));
 
-    // 诊断日志：每 8 秒最多记录一次，帮助定位 Windows 上的坐标 / DPI 问题。
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
+
+    // Windows 枚举明细：窗口出现 / 关闭 / 拖动或过滤结果变化时写一次，
+    // 最多每秒一次，避免 480ms 轮询把日志写爆。
+    if !payload.diagnostics.is_empty() {
+        // 窗口集合（id + pile）变化说明有窗口新开 / 关闭 / 改变是否积雪，
+        // 这是排查「新窗口没有彩灯和积雪」时最关键的时刻。
+        let window_sig = payload
+            .displays
+            .iter()
+            .flat_map(|d| d.windows.iter().map(|w| format!("{}:{}", w.id, w.pile)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let text = payload.diagnostics.join("\n");
+        let (structure_changed, text_changed) = LAST_SURFACES_DIAG
+            .lock()
+            .map(|st| (st.windows != window_sig, st.full != text))
+            .unwrap_or((false, false));
+        let interval = if structure_changed { 1000 } else { 10_000 };
+        if (structure_changed || text_changed)
+            && now.saturating_sub(LAST_SURFACES_DIAG_MS.load(Ordering::Relaxed)) >= interval
+        {
+            if let Ok(mut st) = LAST_SURFACES_DIAG.lock() {
+                st.windows = window_sig;
+                st.full = text.clone();
+            }
+            LAST_SURFACES_DIAG_MS.store(now, Ordering::Relaxed);
+            write_debug(&app, &format!("windows-surfaces:\n{text}"));
+        }
+    }
+
+    // 诊断日志：每 8 秒最多记录一次，帮助定位 Windows 上的坐标 / DPI 问题。
     if now.saturating_sub(LAST_SURFACES_LOG.load(Ordering::Relaxed)) > 8000 {
         LAST_SURFACES_LOG.store(now, Ordering::Relaxed);
         let mut line = String::from("surfaces:");
@@ -327,6 +380,7 @@ fn spawn_pointer_watcher(app: AppHandle) {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    write_debug(&app, "quit requested");
     app.exit(0);
 }
 
@@ -448,20 +502,29 @@ fn position_panel(app: &AppHandle, win: &WebviewWindow) {
     );
 }
 
+fn show_panel(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("panel") else {
+        return;
+    };
+    position_panel(app, &win);
+    #[cfg(windows)]
+    let _ = win.set_zoom(1.0);
+    let _ = win.show();
+    let _ = win.set_focus();
+    #[cfg(target_os = "macos")]
+    macos_set_window_level(&win, 1001);
+}
+
 fn toggle_panel(app: &AppHandle) {
     let Some(win) = app.get_webview_window("panel") else {
         return;
     };
     if win.is_visible().unwrap_or(false) {
+        write_debug(app, "toggle panel: hide");
         let _ = win.hide();
     } else {
-        position_panel(app, &win);
-        #[cfg(windows)]
-        let _ = win.set_zoom(1.0);
-        let _ = win.show();
-        let _ = win.set_focus();
-        #[cfg(target_os = "macos")]
-        macos_set_window_level(&win, 1001);
+        write_debug(app, "toggle panel: show");
+        show_panel(app);
     }
 }
 
@@ -623,6 +686,7 @@ fn close_overlays(app: &AppHandle) {
 fn rebuild_overlays(app: &AppHandle) -> tauri::Result<()> {
     close_overlays(app);
     let monitors = app.available_monitors()?;
+    write_debug(app, &format!("rebuild overlays: monitors={}", monitors.len()));
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -681,6 +745,7 @@ fn spawn_monitor_watcher(app: AppHandle) {
             }
         }
 
+        write_debug(&app, &format!("monitors changed: {sig}"));
         let handle = app.clone();
         let sig_for_main = sig.clone();
         let _ = app.run_on_main_thread(move || {
@@ -833,6 +898,7 @@ fn refresh_tray_menu(app: &AppHandle) {
 }
 
 fn handle_menu_event(app: &AppHandle, id: &str) {
+    write_debug(app, &format!("menu: {id}"));
     match id {
         "open_panel" => toggle_panel(app),
         "quit" => app.exit(0),
@@ -913,13 +979,32 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn run() {
     tauri::Builder::default()
+        // 单实例插件必须第一个注册；第二次启动会退出，并把已运行的 panel 调出来。
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            write_debug(app, "single-instance: second launch -> show panel");
+            show_panel(app);
+        }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .setup(|app| {
+            // 和普通 app 一样出现在 Dock / Cmd+Tab 里；
+            // 点击 Dock 图标会触发 applicationShouldHandleReopen，
+            // 由下面的 RunEvent::Reopen 把控制面板唤出来。
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
             let handle = app.handle().clone();
             let settings = load_settings(&handle);
+            write_debug(
+                &handle,
+                &format!(
+                    "boot settings theme={} intensity={} decorations={} paused={} music={}",
+                    settings.theme,
+                    settings.intensity,
+                    settings.decorations,
+                    settings.paused,
+                    settings.music
+                ),
+            );
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 monitors_sig: Mutex::new(String::new()),
@@ -952,5 +1037,14 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building 节日雪")
-        .run(|_app, _event| {});
+        .run(|app, event| {
+            // macOS 双击已运行的 app 不会产生新进程，只会触发 Reopen；
+            // 与单实例回调保持一致，这时把面板唤出来。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_panel(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

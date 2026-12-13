@@ -157,6 +157,11 @@ function applyState(state) {
 
   if (!isBack) scene.snow.setIntensity(s.intensity);
   const resolved = resolveTheme(s.theme);
+  const stateKey = `theme=${s.theme}->${resolved} intensity=${s.intensity} decor=${s.decorations} paused=${s.paused} music=${s.music}`;
+  if (stateKey !== applyState.lastKey) {
+    applyState.lastKey = stateKey;
+    reportDebug(`state ${meta.label || 'preview'}: ${stateKey}`);
+  }
   setTheme(resolved);
   if (scene.theme) scene.theme.enabled = !!s.decorations;
   if (!isBack) {
@@ -386,6 +391,31 @@ function mockWindow(x, y, w, h, tone) {
 let surfacesBusy = false;
 let surfacesTimer = 0;
 
+// 后端每次轮询送来的窗口列表（含 pile 标记），变化时写日志。
+function payloadKey(payload) {
+  return (payload.displays || [])
+    .map((d, i) => {
+      const wins = (d.windows || [])
+        .map(
+          (w) =>
+            `${w.id}@${Math.round(w.x)},${Math.round(w.y)},${Math.round(w.w)}x${Math.round(w.h)}${w.pile === false ? '!' : ''}`,
+        )
+        .join(',');
+      const dock = d.dock
+        ? `dock@${Math.round(d.dock.x)},${Math.round(d.dock.y)},${Math.round(d.dock.w)}`
+        : 'dock=none';
+      return `#${i}[${wins}]${dock}`;
+    })
+    .join('|');
+}
+
+// 前端真正用于画彩灯 / 接雪的雪面，变化时写日志。
+function surfaceKey() {
+  return scene.snow.surfaces
+    .map((s) => `${s.id}@${Math.round(s.x)},${Math.round(s.y)},${Math.round(s.w)}`)
+    .join(' ');
+}
+
 async function pollSurfaces() {
   const tauri = window.__TAURI__;
   if (isPreview || !tauri || !tauri.core || surfacesBusy) return;
@@ -393,23 +423,37 @@ async function pollSurfaces() {
   let moved = false;
   try {
     const payload = await tauri.core.invoke('get_surfaces');
-    if (!pollSurfaces.logged) {
-      pollSurfaces.logged = true;
-      const summary = (payload.displays || [])
-        .map((d, i) => {
-          const dock = d.dock
-            ? `${Math.round(d.dock.x)},${Math.round(d.dock.y)},${Math.round(d.dock.w)}`
-            : 'none';
-          return `#${i} ${Math.round(d.width)}x${Math.round(d.height)} wins=${(d.windows || []).length} dock=${dock}`;
-        })
-        .join(' | ');
-      reportDebug(`surfaces ${meta.label}: ${summary}`);
+    const key = payloadKey(payload);
+    if (key !== pollSurfaces.payloadKey) {
+      pollSurfaces.payloadKey = key;
+      const now = performance.now();
+      if (!pollSurfaces.payloadLogAt || now - pollSurfaces.payloadLogAt > 1000) {
+        pollSurfaces.payloadLogAt = now;
+        reportDebug(`payload ${meta.label}: ${key}`);
+      }
     }
+    const beforeSync = surfaceKey();
     moved = scene.snow.applySurfaces(
       payload,
       Number.isInteger(meta.index) ? meta.index : undefined,
       meta.platform === 'windows',
     ) === true;
+    const afterSync = surfaceKey();
+    if (afterSync !== beforeSync) {
+      const now = performance.now();
+      if (!pollSurfaces.syncLogAt || now - pollSurfaces.syncLogAt > 800) {
+        pollSurfaces.syncLogAt = now;
+        const ids = (str) =>
+          new Set(str.split(' ').filter(Boolean).map((s) => s.split('@')[0]));
+        const beforeIds = ids(beforeSync);
+        const afterIds = ids(afterSync);
+        const added = [...afterIds].filter((id) => !beforeIds.has(id));
+        const removed = [...beforeIds].filter((id) => !afterIds.has(id));
+        reportDebug(
+          `sync ${meta.label}: +[${added.join(',')}] -[${removed.join(',')}] all=[${afterSync}]`,
+        );
+      }
+    }
     const unit = scene.snow.unitScale;
     if (
       unit &&

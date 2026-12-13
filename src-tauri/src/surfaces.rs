@@ -32,6 +32,10 @@ pub struct DisplaySurfaces {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SurfacesPayload {
     pub displays: Vec<DisplaySurfaces>,
+    /// 枚举明细，只写给后端 debug.log，不序列化给前端。
+    /// 记录每个被访问 / 过滤 / 采纳的窗口，方便在 Windows 上定位「新窗口没有雪面」。
+    #[serde(skip)]
+    pub diagnostics: Vec<String>,
 }
 
 /// 一次指针采样。Windows 返回「本屏局部 CSS 坐标」，macOS 返回全局屏幕点。
@@ -328,6 +332,7 @@ mod mac {
 
         SurfacesPayload {
             displays: displays.into_iter().map(|d| d.surface).collect(),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -419,34 +424,71 @@ mod win {
     struct RawWin {
         hwnd: HWND,
         rect: RECT,
+        class: String,
     }
 
     struct RawTaskbar {
         rect: RECT,
     }
 
+    /// EnumWindows 的回调没有返回值可以带诊断信息，统一塞进这个 sink。
+    #[derive(Default)]
+    struct EnumSink {
+        wins: Vec<RawWin>,
+        bars: Vec<RawTaskbar>,
+        diagnostics: Vec<String>,
+    }
+
+    impl EnumSink {
+        fn skip(&mut self, hwnd: HWND, class: &str, reason: &str) {
+            self.diagnostics.push(format!(
+                "skip hwnd={} class={class} reason={reason}",
+                hwnd as usize
+            ));
+        }
+    }
+
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let out = &mut *(lparam as *mut Vec<RawWin>);
-        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
-            return 1;
-        }
+        let sink = &mut *(lparam as *mut EnumSink);
+        let hwnd_id = hwnd as usize;
+
+        let visible = IsWindowVisible(hwnd) != 0;
+        let iconic = IsIconic(hwnd) != 0;
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        if ex & WS_EX_TOOLWINDOW != 0 {
-            return 1;
-        }
+        let tool = ex & WS_EX_TOOLWINDOW != 0;
+        let mut class_buf = [0u16; 96];
+        let n = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        let class = String::from_utf16_lossy(&class_buf[..n.max(0) as usize]);
+
         let mut cloaked: u32 = 0;
-        let hr = DwmGetWindowAttribute(
+        let cloak_hr = DwmGetWindowAttribute(
             hwnd,
             DWMWA_CLOAKED as u32,
             &mut cloaked as *mut u32 as *mut c_void,
             std::mem::size_of::<u32>() as u32,
         );
-        if hr >= 0 && cloaked != 0 {
+        let is_cloaked = cloak_hr >= 0 && cloaked != 0;
+        sink.diagnostics.push(format!(
+            "win hwnd={hwnd_id} class={class} visible={} iconic={} tool={tool} cloaked={is_cloaked}",
+            visible as u8, iconic as u8
+        ));
+
+        if !visible {
+            sink.skip(hwnd, &class, "hidden");
             return 1;
         }
-        let mut class_buf = [0u16; 96];
-        let n = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
-        let class = String::from_utf16_lossy(&class_buf[..n.max(0) as usize]);
+        if iconic {
+            sink.skip(hwnd, &class, "minimized");
+            return 1;
+        }
+        if tool {
+            sink.skip(hwnd, &class, "toolwindow");
+            return 1;
+        }
+        if is_cloaked {
+            sink.skip(hwnd, &class, "cloaked");
+            return 1;
+        }
         if matches!(
             class.as_str(),
             "Progman"
@@ -456,30 +498,43 @@ mod win {
                 | "Windows.UI.Core.CoreWindow"
                 | "ApplicationManager_DesktopShellWindow"
         ) {
+            sink.skip(hwnd, &class, "shell-class");
+            return 1;
+        }
+
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == std::process::id() {
+            sink.skip(hwnd, &class, "own-process");
             return 1;
         }
 
         let mut rect = RECT::default();
-        let hr = DwmGetWindowAttribute(
+        let rect_hr = DwmGetWindowAttribute(
             hwnd,
             DWMWA_EXTENDED_FRAME_BOUNDS as u32,
             &mut rect as *mut RECT as *mut c_void,
             std::mem::size_of::<RECT>() as u32,
         );
-        if hr < 0 && GetWindowRect(hwnd, &mut rect) == 0 {
-            return 1;
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == std::process::id() {
-            return 1;
-        }
-        out.push(RawWin { hwnd, rect });
+        let source = if rect_hr < 0 {
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                sink.skip(hwnd, &class, "no-rect");
+                return 1;
+            }
+            "GetWindowRect"
+        } else {
+            "DwmExtendedFrame"
+        };
+        sink.diagnostics.push(format!(
+            "raw hwnd={hwnd_id} class={class} rect={},{},{},{} src={source} dwm_hr={rect_hr:#x}",
+            rect.left, rect.top, rect.right, rect.bottom
+        ));
+        sink.wins.push(RawWin { hwnd, rect, class });
         1
     }
 
     unsafe extern "system" fn enum_taskbar(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let out = &mut *(lparam as *mut Vec<RawTaskbar>);
+        let sink = &mut *(lparam as *mut EnumSink);
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
@@ -492,12 +547,22 @@ mod win {
         // 任务栏是 Shell 自己画的，GetWindowRect 比 DWM 扩展边框更可靠。
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect) == 0 {
+            sink.diagnostics
+                .push(format!("bar hwnd={} class={class} reason=no-rect", hwnd as usize));
             return 1;
         }
         if rect.right <= rect.left || rect.bottom <= rect.top {
+            sink.diagnostics.push(format!(
+                "bar hwnd={} class={class} reason=empty-rect rect={},{},{},{}",
+                hwnd as usize, rect.left, rect.top, rect.right, rect.bottom
+            ));
             return 1;
         }
-        out.push(RawTaskbar { rect });
+        sink.diagnostics.push(format!(
+            "bar hwnd={} class={class} rect={},{},{},{}",
+            hwnd as usize, rect.left, rect.top, rect.right, rect.bottom
+        ));
+        sink.bars.push(RawTaskbar { rect });
         1
     }
 
@@ -537,18 +602,45 @@ mod win {
             })
             .collect();
 
-        let mut raw: Vec<RawWin> = Vec::new();
-        unsafe {
-            EnumWindows(Some(enum_proc), &mut raw as *mut Vec<RawWin> as LPARAM);
+        let mut diagnostics: Vec<String> = Vec::new();
+        for (i, m) in monitors.iter().enumerate() {
+            diagnostics.push(format!(
+                "mon{i} phys={},{} {}x{} scale={}",
+                m.x, m.y, m.w, m.h, m.scale
+            ));
         }
+
+        let mut sink = EnumSink::default();
+        unsafe {
+            EnumWindows(Some(enum_proc), &mut sink as *mut EnumSink as LPARAM);
+        }
+        unsafe {
+            EnumWindows(Some(enum_taskbar), &mut sink as *mut EnumSink as LPARAM);
+        }
+        let raw = sink.wins;
+        let bars = sink.bars;
+        diagnostics.extend(sink.diagnostics);
 
         let mut seen: Vec<RECT> = Vec::new();
         for w in &raw {
-            let mut css = match find_monitor(&w.rect, monitors) {
-                Some(m) => to_css(&w.rect, m),
-                None => continue,
+            let hwnd_id = w.hwnd as usize;
+            let Some(host) = find_monitor(&w.rect, monitors) else {
+                diagnostics.push(format!(
+                    "reject hwnd={hwnd_id} class={} reason=no-monitor",
+                    w.class
+                ));
+                continue;
             };
+            let host_index = monitors
+                .iter()
+                .position(|m| std::ptr::eq(m, host))
+                .unwrap_or(0);
+            let mut css = to_css(&w.rect, host);
             if css.w < 90.0 || css.h < 50.0 {
+                diagnostics.push(format!(
+                    "reject hwnd={hwnd_id} class={} reason=too-small css={:.0},{:.0} {:.0}x{:.0}",
+                    w.class, css.x, css.y, css.w, css.h
+                ));
                 continue;
             }
             let dup = seen.iter().any(|s| {
@@ -558,30 +650,30 @@ mod win {
                     && (s.bottom as f64 - w.rect.bottom as f64).abs() < 2.0
             });
             if dup {
+                diagnostics.push(format!(
+                    "reject hwnd={hwnd_id} class={} reason=duplicate-rect",
+                    w.class
+                ));
                 continue;
             }
-            let host = find_monitor(&w.rect, monitors).unwrap();
-            let host_index = monitors
-                .iter()
-                .position(|m| std::ptr::eq(m, host))
-                .unwrap_or(0);
             let d = &mut displays[host_index];
             // Windows 的最大化窗口顶边就在 y≈0（DWM 还可能给出 -8），
             // 所以只在真正铺满整块屏幕时才排除；普通窗口和最大化窗口都积雪。
-            css.pile = css.y >= -16.0
-                && !(css.w >= d.width * 0.99 && css.h >= d.height * 0.99);
-            css.id = format!("w{}", w.hwnd as usize);
+            let fullscreen = css.w >= d.width * 0.99 && css.h >= d.height * 0.99;
+            css.pile = css.y >= -16.0 && !fullscreen;
+            diagnostics.push(format!(
+                "accept hwnd={hwnd_id} class={} mon={host_index} css={:.0},{:.0} {:.0}x{:.0} fullscreen={fullscreen} pile={}",
+                w.class, css.x, css.y, css.w, css.h, css.pile
+            ));
+            css.id = format!("w{hwnd_id}");
             seen.push(w.rect);
             d.windows.push(css);
         }
 
         // 任务栏：主屏 Shell_TrayWnd + 副屏 Shell_SecondaryTrayWnd 都要采集。
-        let mut bars: Vec<RawTaskbar> = Vec::new();
-        unsafe {
-            EnumWindows(Some(enum_taskbar), &mut bars as *mut Vec<RawTaskbar> as LPARAM);
-        }
         for bar in &bars {
             let Some(host) = find_monitor(&bar.rect, monitors) else {
+                diagnostics.push("reject bar reason=no-monitor".into());
                 continue;
             };
             let index = monitors
@@ -593,7 +685,11 @@ mod win {
             let top_aligned =
                 (bar.rect.top as f64 - host.y as f64).abs() <= 4.0 * host.scale;
             // 只把底部任务栏当作雪面；顶部 / 侧边任务栏不硬贴。
-            if bottom_aligned && !top_aligned {
+            let accepted = bottom_aligned && !top_aligned;
+            diagnostics.push(format!(
+                "bar mon={index} bottom={bottom_aligned} top={top_aligned} accepted={accepted}"
+            ));
+            if accepted {
                 let mut css = to_css(&bar.rect, host);
                 css.id = "dock".into();
                 displays[index].dock = Some(css);
@@ -602,8 +698,9 @@ mod win {
 
         // 没有可用底部任务栏的屏幕（顶部任务栏 / 自动隐藏 / 检测失败）：
         // 用屏幕底边作为虚拟雪面，保证人物、圣诞树和糖葫芦有落脚点。
-        for d in displays.iter_mut() {
+        for (i, d) in displays.iter_mut().enumerate() {
             if d.dock.is_none() {
+                diagnostics.push(format!("dock-fallback mon={i}"));
                 d.dock = Some(SurfaceRect {
                     id: "dock".into(),
                     x: 0.0,
@@ -615,7 +712,10 @@ mod win {
             }
         }
 
-        SurfacesPayload { displays }
+        SurfacesPayload {
+            displays,
+            diagnostics,
+        }
     }
 
     pub fn pointer_position(monitors: &[MonitorBox]) -> Option<PointerSample> {
