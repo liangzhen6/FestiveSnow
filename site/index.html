@@ -440,6 +440,53 @@ h2 {
   text-wrap: pretty;
 }
 
+/* ---------- 核心卖点 ---------- */
+
+.selling { padding-block: clamp(3.5rem, 7vw, 5.5rem); }
+
+.selling-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+.selling-card {
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  transition: border-color .2s ease, transform .2s ease;
+}
+.selling-card:hover { border-color: var(--gold-line); transform: translateY(-2px); }
+
+.selling-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 1rem;
+  border: 1px solid var(--gold-line);
+  border-radius: 12px;
+  background: var(--gold-soft);
+  color: var(--gold-strong);
+}
+.selling-icon svg { width: 24px; height: 24px; }
+
+.selling-card h3 {
+  margin: 0 0 .45rem;
+  font-family: var(--font-display);
+  font-size: 1.22rem;
+  font-weight: 700;
+  letter-spacing: .01em;
+}
+.selling-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .93rem;
+  line-height: 1.85;
+  text-wrap: pretty;
+}
+
 /* ---------- 两个节日 ---------- */
 
 .seasons {
@@ -1030,6 +1077,7 @@ body.tip-open { overflow: hidden; }
       <span class="brand-en">FestiveSnow</span>
     </a>
     <nav class="nav" aria-label="页面导航">
+      <a class="nav-link" href="#selling">核心卖点</a>
       <a class="nav-link" href="#snow">桌面上的雪</a>
       <a class="nav-link" href="#seasons">两个节日</a>
       <a class="nav-link" href="#panel">控制面板</a>
@@ -1093,6 +1141,88 @@ body.tip-open { overflow: hidden; }
         <path d="M0 46c95-24 160 15 265 2 105-13 150-30 245-18s140 34 235 22 150-30 245-16 145 28 240 12 130-20 210-12v34H0z" fill="rgba(223,232,247,.07)"/>
         <path d="M0 58c120-14 205 12 320 4s170-22 285-12 165 24 280 16 175-18 275-8 155 16 280 8v4H0z" fill="rgba(244,247,253,.10)"/>
       </svg>
+    </div>
+  </section>
+
+  <section class="section selling" id="selling" aria-labelledby="selling-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="selling-title">一场会陪你工作的雪</h2>
+        <p class="lede">不只是壁纸：雪会落在真正的窗口上，还能陪你玩、有节日声音，并在圣诞与春节之间自动换装。</p>
+      </div>
+
+      <div class="selling-grid">
+        <article class="selling-card">
+          <div class="selling-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="8.5" width="18" height="11" rx="2"/>
+              <path d="M3 12.5h18" opacity=".5"/>
+              <path d="M2 7.5c2-1.5 3.2 1.2 5.2 0s3.2 1.2 5.2 0 3.2 1.2 5.2 0 3.2 1.2 4.4.2"/>
+              <circle cx="7" cy="6" r=".9" fill="currentColor" stroke="none"/>
+              <circle cx="13" cy="4.8" r=".8" fill="currentColor" stroke="none"/>
+              <circle cx="18" cy="6.2" r=".9" fill="currentColor" stroke="none"/>
+            </svg>
+          </div>
+          <h3>真·窗口积雪</h3>
+          <p>雪会落在每个窗口顶边、Dock 和任务栏上。窗口移动或关闭时，积雪和彩灯会一起抖落。</p>
+        </article>
+
+        <article class="selling-card">
+          <div class="selling-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l2.3 5.2 5.7.5-4.3 3.8 1.3 5.6L12 15.3l-5 2.8 1.3-5.6L4 8.7l5.7-.5z"/>
+              <path d="M19 3.5v2.4M17.8 4.7h2.4M5 16.5v2M4 17.5h2"/>
+            </svg>
+          </div>
+          <h3>圣诞 / 春节自动换主题</h3>
+          <p>圣诞有彩灯、圣诞树、圣诞老人和礼物；春节有灯笼、春联、烟花和红包。到了节日自动切换。</p>
+        </article>
+
+        <article class="selling-card">
+          <div class="selling-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 9.5v5h3.4l4.6 3.6V5.9L7.4 9.5z"/>
+              <path d="M15.5 8.5a5 5 0 0 1 0 7M18.2 6a8.5 8.5 0 0 1 0 12"/>
+            </svg>
+          </div>
+          <h3>有声音的节日</h3>
+          <p>烟花使用真实爆破录音，圣诞老人伴着清脆的雪橇铃飞过夜空。音效可以随时开关，不打扰你。</p>
+        </article>
+
+        <article class="selling-card">
+          <div class="selling-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="16" r="3.6"/>
+              <circle cx="12" cy="9.3" r="2.8"/>
+              <path d="M9.5 9.3h.01M14.5 9.3h.01M12 15.2v1.6M10.5 17.4h3M6.5 13.5l2 1.2M17.5 13.5l-2 1.2"/>
+            </svg>
+          </div>
+          <h3>不只是看，还能玩</h3>
+          <p>把窗口积雪滚成雪球、堆雪人，点一下就能清扫积雪；小动物和小伙伴会在桌面散步、打雪仗。</p>
+        </article>
+
+        <article class="selling-card">
+          <div class="selling-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19.5 12.5a6 6 0 0 0-8.2-8.2L5.5 10.8V18h7.2z"/>
+              <path d="M15.5 8.5 4 20M16.5 15.5H9.5"/>
+            </svg>
+          </div>
+          <h3>轻到忘记它存在</h3>
+          <p>安装包约 10 MB，透明置顶、点击穿透、不抢焦点；支持多屏与开机自启，暂停飘雪几乎不占性能。</p>
+        </article>
+
+        <article class="selling-card">
+          <div class="selling-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 3v5c0 4.5-3 7.8-7 10-4-2.2-7-5.5-7-10V6z"/>
+              <path d="M9 12l2.2 2.2L15 10"/>
+            </svg>
+          </div>
+          <h3>完全离线，安心开源</h3>
+          <p>0 联网请求、无账号、无广告、无遥测；代码以 MIT 开源，macOS 安装包已签名与公证。</p>
+        </article>
+      </div>
     </div>
   </section>
 
