@@ -1028,8 +1028,8 @@ body.tip-open { overflow: hidden; }
         <h1 id="hero-title">雪落在<br>窗口上</h1>
         <p class="hero-lede">节日雪是一层透明、置顶、点击穿透的飘雪。每扇窗口的顶边、Dock 和任务栏都会慢慢积起一层雪，圣诞与春节两套主题随节气自动换场。</p>
         <div class="hero-actions">
-          <a class="btn btn-primary" id="download-mac-hero" data-download="mac" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
-          <a class="btn btn-ghost" id="download-win-hero" data-download="win" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
+          <a class="btn btn-primary" id="download-mac-hero" data-download="mac" href="https://albumassistant.oss-cn-shenzhen.aliyuncs.com/AlbumAssistant/FestiveSnow_0.1.1_universal.dmg" target="_blank" rel="noopener">下载 macOS 版</a>
+          <a class="btn btn-ghost" id="download-win-hero" data-download="win" href="https://albumassistant.oss-cn-shenzhen.aliyuncs.com/AlbumAssistant/FestiveSnow_0.1.1_x64-setup.exe" target="_blank" rel="noopener">下载 Windows 版</a>
         </div>
         <p class="hero-fineprint">v0.1.1，免费开源（MIT），安装包约 10 MB。</p>
       </div>
@@ -1250,7 +1250,7 @@ body.tip-open { overflow: hidden; }
             <span class="dl-badge" hidden>适合当前系统</span>
           </div>
           <p class="dl-file">FestiveSnow_0.1.1_universal.dmg</p>
-          <a class="btn btn-primary dl-btn" id="download-mac" data-download="mac" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
+          <a class="btn btn-primary dl-btn" id="download-mac" data-download="mac" href="https://albumassistant.oss-cn-shenzhen.aliyuncs.com/AlbumAssistant/FestiveSnow_0.1.1_universal.dmg" target="_blank" rel="noopener">下载 macOS 版</a>
         </article>
 
         <article class="dl-card" data-os="win">
@@ -1268,7 +1268,7 @@ body.tip-open { overflow: hidden; }
             <span class="dl-badge" hidden>适合当前系统</span>
           </div>
           <p class="dl-file">FestiveSnow_0.1.1_x64-setup.exe</p>
-          <a class="btn btn-primary dl-btn" id="download-win" data-download="win" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
+          <a class="btn btn-primary dl-btn" id="download-win" data-download="win" href="https://albumassistant.oss-cn-shenzhen.aliyuncs.com/AlbumAssistant/FestiveSnow_0.1.1_x64-setup.exe" target="_blank" rel="noopener">下载 Windows 版</a>
         </article>
       </div>
 
@@ -1352,8 +1352,8 @@ body.tip-open { overflow: hidden; }
 (() => {
   // 云盘直链就绪后，把地址填进 DOWNLOADS，页面上的四个下载按钮会同步更新。
   const DOWNLOADS = {
-    mac: '',
-    win: ''
+    mac: 'https://albumassistant.oss-cn-shenzhen.aliyuncs.com/AlbumAssistant/FestiveSnow_0.1.1_universal.dmg',
+    win: 'https://albumassistant.oss-cn-shenzhen.aliyuncs.com/AlbumAssistant/FestiveSnow_0.1.1_x64-setup.exe'
   };
   Object.entries(DOWNLOADS).forEach(([os, url]) => {
     if (!url) return;
