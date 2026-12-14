@@ -36,6 +36,7 @@ struct Settings {
     decorations: bool,
     paused: bool,
     music: bool,
+    sfx: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +47,7 @@ impl Default for Settings {
             decorations: true,
             paused: false,
             music: false,
+            sfx: true,
         }
     }
 }
@@ -183,12 +185,15 @@ fn update_settings(app: &AppHandle, patch: Value) {
         if let Some(v) = patch.get("music").and_then(|v| v.as_bool()) {
             s.music = v;
         }
+        if let Some(v) = patch.get("sfx").and_then(|v| v.as_bool()) {
+            s.sfx = v;
+        }
 
         write_debug(
             app,
             &format!(
-                "settings patch={patch} -> theme={} intensity={} decorations={} paused={} music={}",
-                s.theme, s.intensity, s.decorations, s.paused, s.music
+                "settings patch={patch} -> theme={} intensity={} decorations={} paused={} music={} sfx={}",
+                s.theme, s.intensity, s.decorations, s.paused, s.music, s.sfx
             ),
         );
         save_settings(app, &s);
@@ -997,12 +1002,13 @@ pub fn run() {
             write_debug(
                 &handle,
                 &format!(
-                    "boot settings theme={} intensity={} decorations={} paused={} music={}",
+                    "boot settings theme={} intensity={} decorations={} paused={} music={} sfx={}",
                     settings.theme,
                     settings.intensity,
                     settings.decorations,
                     settings.paused,
-                    settings.music
+                    settings.music,
+                    settings.sfx
                 ),
             );
             app.manage(AppState {

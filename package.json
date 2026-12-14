@@ -1,7 +1,7 @@
 {
   "name": "festive-snow",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "节日雪 FestiveSnow —— 跨平台（Windows / macOS）桌面节日飘雪与节气装饰",
   "scripts": {

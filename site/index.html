@@ -760,6 +760,155 @@ code.cmd {
 .repo-line a:hover,
 .footer-links a:hover { color: var(--gold-strong); text-decoration-color: var(--gold-line); }
 
+/* ---------- 赞赏 ---------- */
+
+.support {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) auto;
+  align-items: center;
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  margin-top: 2.2rem;
+  padding: clamp(1.5rem, 3.2vw, 2.4rem);
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius);
+  background:
+    radial-gradient(70% 120% at 100% 0%, var(--gold-soft), transparent 68%),
+    var(--surface-2);
+}
+.support-kicker { margin: 0 0 .55rem; color: var(--gold); font-size: .8rem; letter-spacing: .13em; }
+.support h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: clamp(1.6rem, 2.8vw, 2.3rem);
+  line-height: 1.2;
+}
+.support-copy > p { margin: .75rem 0 0; max-width: 40rem; color: var(--muted); font-size: .92rem; line-height: 1.9; }
+.support-actions { margin-top: 1.3rem; }
+
+.tip-channel-switch {
+  display: inline-flex;
+  gap: .25rem;
+  padding: .25rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(7, 12, 22, .55);
+}
+.tip-channel-btn {
+  border: 0;
+  padding: .42rem .95rem;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .82rem;
+  cursor: pointer;
+  transition: background .18s ease, color .18s ease, box-shadow .18s ease;
+}
+.tip-channel-btn:hover { color: var(--fg); }
+.tip-channel-btn[aria-pressed="true"] {
+  background: var(--gold-soft);
+  color: var(--gold-strong);
+  box-shadow: inset 0 0 0 1px var(--gold-line);
+}
+
+.support-qr { text-align: center; }
+.support-qr img {
+  width: min(200px, 52vw);
+  aspect-ratio: 1;
+  object-fit: contain;
+  padding: 10px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .38);
+}
+.support-qr p { margin: .65rem 0 0; color: var(--muted); font-size: .8rem; }
+
+/* ---------- 赞赏弹窗 ---------- */
+
+.tip-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.2rem;
+  background: rgba(4, 8, 15, .74);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .2s ease, visibility .2s ease;
+}
+.tip-modal.show { opacity: 1; visibility: visible; }
+
+.tip-modal-card {
+  position: relative;
+  width: min(380px, 100%);
+  max-height: calc(100vh - 2.4rem);
+  overflow-y: auto;
+  padding: 1.8rem 1.6rem 1.5rem;
+  border: 1px solid var(--gold-line);
+  border-radius: 18px;
+  background: var(--surface-2);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, .62);
+  text-align: center;
+  transform: translateY(12px) scale(.98);
+  transition: transform .2s ease;
+}
+.tip-modal.show .tip-modal-card { transform: none; }
+
+.tip-modal-close {
+  position: absolute;
+  top: .7rem;
+  right: .7rem;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.45rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.tip-modal-close:hover { background: var(--line); color: var(--fg); }
+
+.tip-modal-icon { font-size: 2rem; line-height: 1; margin-bottom: .5rem; }
+.tip-modal-card h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 1.35rem;
+}
+.tip-modal-desc { margin: .6rem 0 1.1rem; color: var(--muted); font-size: .86rem; line-height: 1.8; }
+.tip-modal-qr {
+  width: min(230px, 64vw);
+  aspect-ratio: 1;
+  object-fit: contain;
+  margin-inline: auto;
+  padding: 10px;
+  border-radius: 14px;
+  background: #fff;
+}
+.tip-modal-switch { margin-top: 1rem; }
+.tip-modal-continue {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .18s ease, color .18s ease;
+}
+.tip-modal-continue:hover { border-color: var(--gold-line); color: var(--gold-strong); }
+body.tip-open { overflow: hidden; }
+
 /* ---------- 页脚 ---------- */
 
 .site-footer { border-top: 1px solid var(--line); padding-block: 2.5rem 2rem; }
@@ -807,6 +956,8 @@ code.cmd {
   .feature-icon svg { width: 32px; height: 32px; }
   .feature-body { grid-template-columns: 1fr; gap: .45rem; }
   .dl-grid, .install-notes { grid-template-columns: 1fr; }
+  .support { grid-template-columns: 1fr; }
+  .support-qr { justify-self: center; }
   .footer-inner { flex-direction: column; gap: 1.5rem; }
 }
 
@@ -860,6 +1011,7 @@ code.cmd {
       <a class="nav-link" href="#snow">桌面上的雪</a>
       <a class="nav-link" href="#seasons">两个节日</a>
       <a class="nav-link" href="#panel">控制面板</a>
+      <a class="nav-link" href="#support">赞赏</a>
       <a class="nav-dl" href="#download">下载</a>
     </nav>
   </div>
@@ -879,7 +1031,7 @@ code.cmd {
           <a class="btn btn-primary" id="download-mac-hero" data-download="mac" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
           <a class="btn btn-ghost" id="download-win-hero" data-download="win" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
         </div>
-        <p class="hero-fineprint">v0.1.0，免费开源（MIT），安装包约 10 MB。</p>
+        <p class="hero-fineprint">v0.1.1，免费开源（MIT），安装包约 10 MB。</p>
       </div>
 
       <div class="hero-demo demo" data-festival="christmas">
@@ -888,7 +1040,7 @@ code.cmd {
             <button type="button" data-scene="christmas" aria-pressed="true">圣诞夜</button>
             <button type="button" data-scene="spring" aria-pressed="false">新春</button>
           </div>
-          <span class="demo-version">v0.1.0</span>
+          <span class="demo-version">v0.1.1</span>
         </div>
         <figure class="demo-figure">
           <div class="demo-frame">
@@ -1097,7 +1249,7 @@ code.cmd {
             </div>
             <span class="dl-badge" hidden>适合当前系统</span>
           </div>
-          <p class="dl-file">FestiveSnow_0.1.0_universal.dmg</p>
+          <p class="dl-file">FestiveSnow_0.1.1_universal.dmg</p>
           <a class="btn btn-primary dl-btn" id="download-mac" data-download="mac" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
         </article>
 
@@ -1115,10 +1267,29 @@ code.cmd {
             </div>
             <span class="dl-badge" hidden>适合当前系统</span>
           </div>
-          <p class="dl-file">FestiveSnow_0.1.0_x64-setup.exe</p>
+          <p class="dl-file">FestiveSnow_0.1.1_x64-setup.exe</p>
           <a class="btn btn-primary dl-btn" id="download-win" data-download="win" href="https://github.com/liangzhen6/FestiveSnow/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
         </article>
       </div>
+
+      <!-- 赞赏：二维码来自相册同步助手，微信 / PayPal 可切换 -->
+      <aside class="support" id="support" aria-labelledby="support-title">
+        <div class="support-copy">
+          <p class="support-kicker">☕ 请作者喝杯咖啡</p>
+          <h3 id="support-title">喜欢这场雪？</h3>
+          <p>节日雪完全免费、开源，没有广告。如果它给你的桌面添了一点节日气氛，欢迎扫码打赏，支持后续的节日主题和更新。</p>
+          <div class="support-actions">
+            <div class="tip-channel-switch" role="group" aria-label="选择打赏方式">
+              <button type="button" class="tip-channel-btn" data-tip-channel="wechat" aria-pressed="true">微信</button>
+              <button type="button" class="tip-channel-btn" data-tip-channel="paypal" aria-pressed="false">PayPal</button>
+            </div>
+          </div>
+        </div>
+        <div class="support-qr">
+          <img src="tip-wechat.jpg" alt="微信打赏二维码" data-tip-qr loading="lazy" width="718" height="760">
+          <p data-tip-hint>微信扫码打赏</p>
+        </div>
+      </aside>
 
       <div class="install-notes">
         <div>
@@ -1150,6 +1321,7 @@ code.cmd {
       </div>
     </div>
     <nav class="footer-links" aria-label="页脚链接">
+      <a href="#support">赞赏作者</a>
       <a href="https://github.com/liangzhen6/FestiveSnow" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/liangzhen6/FestiveSnow/blob/main/AUDIO-LICENSES.md" target="_blank" rel="noopener">音频授权</a>
       <a href="https://github.com/liangzhen6/FestiveSnow/issues" target="_blank" rel="noopener">问题反馈</a>
@@ -1159,6 +1331,22 @@ code.cmd {
     <p>灵感来自 SnowTale。圣诞配乐《Jingle Bells》由 Kevin MacLeod 创作，CC BY 4.0；春节配乐为原创。</p>
   </div>
 </footer>
+
+<!-- 打赏弹窗：点击任意下载入口时出现，不阻断下载 -->
+<div class="tip-modal" id="tipModal" role="dialog" aria-modal="true" aria-labelledby="tipModalTitle" aria-describedby="tipModalDesc">
+  <div class="tip-modal-card">
+    <button class="tip-modal-close" type="button" aria-label="关闭" data-tip-close>&times;</button>
+    <div class="tip-modal-icon" aria-hidden="true">☕</div>
+    <h3 id="tipModalTitle">如果这场雪让你开心</h3>
+    <p class="tip-modal-desc" id="tipModalDesc">节日雪完全免费、开源，没有广告。请作者喝杯咖啡，支持后续的节日主题和更新。</p>
+    <img class="tip-modal-qr" src="tip-wechat.jpg" alt="打赏二维码" data-tip-qr width="718" height="760">
+    <div class="tip-channel-switch tip-modal-switch" role="group" aria-label="选择打赏方式">
+      <button type="button" class="tip-channel-btn" data-tip-channel="wechat" aria-pressed="true">微信</button>
+      <button type="button" class="tip-channel-btn" data-tip-channel="paypal" aria-pressed="false">PayPal</button>
+    </div>
+    <button class="tip-modal-continue" type="button" data-tip-close>继续下载</button>
+  </div>
+</div>
 
 <script>
 (() => {
@@ -1281,6 +1469,100 @@ code.cmd {
   if (!reduce) {
     requestAnimationFrame(frame);
   }
+})();
+</script>
+
+<!-- 赞赏方式：中国大陆 / 台湾 / 香港 / 澳门默认微信，其他地区默认 PayPal；可手动切换并记住选择 -->
+<script>
+(() => {
+  const CHANNELS = {
+    wechat: { src: 'tip-wechat.jpg', hint: '微信扫码打赏' },
+    paypal: { src: 'tip-paypal.png', hint: 'PayPal 扫码打赏' }
+  };
+  const STORAGE_KEY = 'festivesnow_tip_channel';
+  const images = document.querySelectorAll('[data-tip-qr]');
+  const hints = document.querySelectorAll('[data-tip-hint]');
+  const buttons = document.querySelectorAll('[data-tip-channel]');
+  if (!images.length) return;
+
+  function detect() {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored === 'wechat' || stored === 'paypal') return stored;
+    } catch (e) {}
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    if (/^Asia\/(Shanghai|Chongqing|Harbin|Urumqi|Taipei|Hong_Kong|Macau)$/.test(tz)) return 'wechat';
+    if (tz) return 'paypal';
+    return (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'wechat' : 'paypal';
+  }
+
+  function apply(channel) {
+    const conf = CHANNELS[channel] || CHANNELS.wechat;
+    images.forEach((img) => { img.src = conf.src; });
+    hints.forEach((el) => { el.textContent = conf.hint; });
+    buttons.forEach((btn) => {
+      const active = btn.getAttribute('data-tip-channel') === channel;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function choose(channel, persist) {
+    if (!CHANNELS[channel]) return;
+    apply(channel);
+    if (persist) {
+      try { localStorage.setItem(STORAGE_KEY, channel); } catch (e) {}
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-tip-channel]') : null;
+    if (!btn) return;
+    e.preventDefault();
+    choose(btn.getAttribute('data-tip-channel'), true);
+  });
+
+  choose(detect(), false);
+})();
+</script>
+
+<!-- 点击下载时弹出赞赏窗；不拦截下载，关闭后滚动位置不变 -->
+<script>
+(() => {
+  const modal = document.getElementById('tipModal');
+  if (!modal) return;
+  let lastFocus = null;
+
+  function open() {
+    if (modal.classList.contains('show')) return;
+    lastFocus = document.activeElement;
+    modal.classList.add('show');
+    document.body.classList.add('tip-open');
+    const closeBtn = modal.querySelector('.tip-modal-close');
+    if (closeBtn) closeBtn.focus({ preventScroll: true });
+  }
+
+  function close() {
+    if (!modal.classList.contains('show')) return;
+    modal.classList.remove('show');
+    document.body.classList.remove('tip-open');
+    if (lastFocus && lastFocus.focus) {
+      try { lastFocus.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!target || !target.closest) return;
+    if (target.closest('[data-tip-close]')) { close(); return; }
+    if (target === modal) { close(); return; }
+    if (modal.contains(target)) return;
+    if (target.closest('[data-download]')) open();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+  });
 })();
 </script>
 

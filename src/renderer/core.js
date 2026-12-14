@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   decorations: true,
   paused: false,
   music: false,
+  sfx: true,
 });
 
 // 2024–2040 年春节（农历正月初一）公历日期

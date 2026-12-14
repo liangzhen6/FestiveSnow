@@ -26,6 +26,16 @@
 
 ---
 
+## 烟花音效（CC0，公有领域）
+
+以下真实录音均来自 Freesound，作者已以 **Creative Commons 0（CC0 1.0）** 释放到公有领域，可自由使用与修改，无需署名。为保持透明仍在此列出来源：
+
+- `src/audio/firework-boom.mp3` —— “Loud Firewords Bang Cut Off”，作者 qubodup，<https://freesound.org/people/qubodup/sounds/840510/>，CC0 1.0
+
+播放时在运行时做裁剪、淡入淡出、叠加与左右声像处理；雪橇铃由 Web Audio 合成。
+
+CC0 1.0 完整条款见 <https://creativecommons.org/publicdomain/zero/1.0/legalcode>。
+
 ## 署名示例（仅圣诞曲需要）
 
 > 背景音乐：“Jingle Bells” by Kevin MacLeod, licensed under CC BY 4.0. Source: SnowTale / incompetech.com.

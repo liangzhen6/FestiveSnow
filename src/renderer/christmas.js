@@ -177,6 +177,12 @@ export class ChristmasTheme extends Theme {
       const s = this.santa;
       s.time += dt;
       s.x += s.dir * s.speed * dt;
+      // 飞行途中隔一会儿摇一串雪橇铃，声像跟着位置走
+      s.jingleTimer = (s.jingleTimer ?? 1.6) - dt;
+      if (s.jingleTimer <= 0) {
+        s.jingleTimer = rand(2.6, 1.7);
+        this.scene.sfx?.jingle(clamp((s.x / Math.max(1, this.w)) * 2 - 1, -1, 1), 0.85);
+      }
       const off = (s.dir > 0 && s.x > this.w + 420) || (s.dir < 0 && s.x < -420);
       s.dropTimer -= dt;
       if (s.dropTimer <= 0 && s.dropped < 9) {
@@ -214,7 +220,10 @@ export class ChristmasTheme extends Theme {
       dur: 14,
       dropTimer: rand(2.4, 1.0),
       dropped: 0,
+      jingleTimer: 0.25,
     };
+    // dir>0 从左侧进场，所以起手铃在左声道
+    this.scene.sfx?.jingle(dir > 0 ? -1 : 1, 0.9);
     this.skyTimer = rand(95, 55);
   }
 

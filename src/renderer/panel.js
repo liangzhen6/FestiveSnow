@@ -9,7 +9,7 @@ const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : Promise.re
 let state = {
   settings: { ...DEFAULT_SETTINGS, ...(params.get('theme') ? { theme: params.get('theme') } : {}) },
   login: false,
-  version: '0.1.0',
+  version: '0.1.1',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -25,6 +25,7 @@ const els = {
   intensity: $('intensitySeg'),
   snowDesc: $('snowDesc'),
   decor: $('decor'),
+  sfx: $('sfx'),
   music: $('music'),
   musicRow: $('musicRow'),
   musicNote: $('musicNote'),
@@ -64,6 +65,7 @@ function render() {
   els.snowDesc.textContent = INTENSITY_LABEL[s.intensity] || '中雪';
 
   els.decor.checked = !!s.decorations;
+  els.sfx.checked = s.sfx !== false;
   els.music.checked = !!s.music;
   els.music.disabled = false;
   els.musicRow.classList.remove('disabled');
@@ -104,6 +106,7 @@ els.intensity.querySelectorAll('button').forEach((b) => {
 });
 
 els.decor.addEventListener('change', () => setSettings({ decorations: els.decor.checked }));
+els.sfx.addEventListener('change', () => setSettings({ sfx: els.sfx.checked }));
 els.music.addEventListener('change', () => setSettings({ music: els.music.checked }));
 els.paused.addEventListener('change', () => setSettings({ paused: els.paused.checked }));
 

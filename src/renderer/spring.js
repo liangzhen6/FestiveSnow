@@ -370,6 +370,7 @@ export class SpringTheme extends Theme {
   explode(r) {
     const fw = this.fw;
     const ring = Math.random() < 0.28;
+    this.scene.sfx?.boom(r.x / Math.max(1, this.w), ring ? 0.8 : 1);
     const base = r.color;
     const n = 95 + ((Math.random() * 55) | 0);
     for (let i = 0; i < n; i++) {

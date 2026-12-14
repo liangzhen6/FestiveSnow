@@ -1,6 +1,6 @@
 [package]
 name = "festive-snow"
-version = "0.1.0"
+version = "0.1.1"
 description = "FestiveSnow —— 桌面节日飘雪与节气装饰"
 authors = ["FestiveSnow"]
 edition = "2021"

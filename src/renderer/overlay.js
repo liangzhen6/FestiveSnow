@@ -3,6 +3,7 @@
 import { DEFAULT_SETTINGS, resolveTheme } from './core.js';
 import { Snow } from './snow.js';
 import { Pets } from './pets.js';
+import { Sfx } from './sfx.js';
 import { ChristmasTheme } from './christmas.js';
 import { SpringTheme } from './spring.js';
 
@@ -83,6 +84,7 @@ const scene = {
   snow: null,
   theme: null,
   themeName: '',
+  sfx: null,
   settings: { ...DEFAULT_SETTINGS },
   paused: false,
   layered,
@@ -93,6 +95,8 @@ const scene = {
 if (!isBack) {
   scene.snow = new Snow(scene);
   scene.pets = new Pets(scene);
+  // 预览截图不需要发声，也避免无头浏览器创建 AudioContext
+  if (!isPreview) scene.sfx = new Sfx(scene, reportDebug);
 }
 
 // ---------- 尺寸 ----------
@@ -157,7 +161,7 @@ function applyState(state) {
 
   if (!isBack) scene.snow.setIntensity(s.intensity);
   const resolved = resolveTheme(s.theme);
-  const stateKey = `theme=${s.theme}->${resolved} intensity=${s.intensity} decor=${s.decorations} paused=${s.paused} music=${s.music}`;
+  const stateKey = `theme=${s.theme}->${resolved} intensity=${s.intensity} decor=${s.decorations} paused=${s.paused} music=${s.music} sfx=${s.sfx}`;
   if (stateKey !== applyState.lastKey) {
     applyState.lastKey = stateKey;
     reportDebug(`state ${meta.label || 'preview'}: ${stateKey}`);
@@ -167,6 +171,8 @@ function applyState(state) {
   if (!isBack) {
     musicOn = !!s.music;
     syncMusic();
+    scene.sfx?.setEnabled(s.sfx !== false);
+    if (s.sfx !== false) scene.sfx?.resume();
   }
 
   // 背景层窗口压在普通窗口下面，rAF 可能被系统暂停；
@@ -546,8 +552,13 @@ async function boot() {
     await tauri.event.listen('settings:changed', (e) => applyState(e.payload));
     // 背景层只需要跟随主题/装饰开关，不处理交互、声音与窗口轮询
     if (isBack) return;
-    await tauri.event.listen('effect:trigger', (e) => scene.theme?.trigger(e.payload));
+    await tauri.event.listen('effect:trigger', (e) => {
+      scene.sfx?.resume();
+      scene.theme?.trigger(e.payload);
+    });
     await tauri.event.listen('pointer:move', (e) => {
+      // 少数 WebView 的自动播放策略要求一次交互才能启动音频
+      scene.sfx?.resume();
       const p = e && e.payload;
       if (!p) return;
       let x;
