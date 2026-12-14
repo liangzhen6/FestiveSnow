@@ -1584,14 +1584,10 @@ body.tip-open { overflow: hidden; }
   document.addEventListener('click', (e) => {
     const target = e.target;
     if (!target || !target.closest) return;
+    // 只有「继续下载」和右上角 × 能关闭，点空白处或按 Esc 都不关闭
     if (target.closest('[data-tip-close]')) { close(); return; }
-    if (target === modal) { close(); return; }
     if (modal.contains(target)) return;
     if (target.closest('[data-download]')) open();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') close();
   });
 })();
 </script>
