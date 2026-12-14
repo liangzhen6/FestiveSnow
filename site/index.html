@@ -1729,7 +1729,26 @@ body.tip-open { overflow: hidden; }
     // 只有「继续下载」和右上角 × 能关闭，点空白处或按 Esc 都不关闭
     if (target.closest('[data-tip-close]')) { close(); return; }
     if (modal.contains(target)) return;
-    if (target.closest('[data-download]')) open();
+    const link = target.closest('[data-download]');
+    if (!link) return;
+
+    // 先弹出赞赏码，停 0.5 秒再真正下载 / 跳转，让用户能看清打赏入口
+    e.preventDefault();
+    open();
+    const href = link.getAttribute('href');
+    const kind = link.getAttribute('data-download');
+    setTimeout(() => {
+      if (kind === 'github') {
+        const win = window.open(href, '_blank');
+        if (win) {
+          try { win.opener = null; } catch (err) {}
+        } else {
+          window.location.href = href;
+        }
+      } else {
+        window.location.href = href;
+      }
+    }, 500);
   });
 })();
 </script>
