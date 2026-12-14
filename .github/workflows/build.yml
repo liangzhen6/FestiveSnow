@@ -82,7 +82,24 @@ jobs:
             exit 1
           fi
 
+      # 测试构建（v*-test* tag 或手动触发）：不注入任何 APPLE_* 变量。
+      # bundler 用 var_os 判断变量是否存在，空的 APPLE_CERTIFICATE /
+      # APPLE_SIGNING_IDENTITY 会被当成真实证书去导入，导致构建失败。
+      - name: Build (unsigned test)
+        if: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-test') }}
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ matrix.args }}
+          tagName: ''
+          releaseName: ''
+          releaseDraft: true
+          prerelease: false
+
+      # 正式 tag：带签名 / 公证变量构建并创建草稿 Release。
       - name: Build and release
+        if: ${{ github.ref_type == 'tag' && !contains(github.ref_name, '-test') }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -95,9 +112,8 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           args: ${{ matrix.args }}
-          # 仅正式 tag 推送时创建 / 更新 Release；测试 tag 与手动触发只出 artifact。
-          tagName: ${{ github.ref_type == 'tag' && !contains(github.ref_name, '-test') && github.ref_name || '' }}
-          releaseName: ${{ github.ref_type == 'tag' && !contains(github.ref_name, '-test') && format('节日雪 FestiveSnow {0}', github.ref_name) || '' }}
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ format('节日雪 FestiveSnow {0}', github.ref_name) }}
           releaseBody: "下载对应平台的安装包：macOS 使用 .dmg，Windows 使用 -setup.exe。"
           releaseDraft: true
           prerelease: false
